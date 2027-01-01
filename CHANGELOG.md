@@ -6,6 +6,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- 可选的 `#[since = "1.2.0"]`：写在 Feature 上（doc 注释之后），记录它进入当前阶段的服务版本，
+  进 `Meta::since` 与 `Feature::SINCE`。纯元数据，不影响解析与查询。
+
 ### Changed
 
 - 阶段决定默认值与锁定：`Name => (Stage)` 就够了——`Alpha` 默认关、`Beta` 默认开、`GA` 恒为开启
@@ -16,6 +21,7 @@
   通配分支，`Meta` / `Error` 只能由本 crate 产生（宏经隐藏的 `__meta` 构造 `Meta`）——以后加变体
   或字段都不是破坏性变更。
 - `feature_gates::paste` 改为 `#[doc(hidden)]`：它只为宏展开存在，不属于公开 API。
+- `feature_set!` 的 Feature 只接受 doc 注释与 `#[since]`，不再透传其他属性。
 
 ## [0.1.0] — 2027-01-01
 

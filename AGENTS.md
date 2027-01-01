@@ -49,8 +49,10 @@ etcd / Kubernetes 风格 Feature Gate：编译期索引 + `u64` bitset + clap �
   同步它，并为新名字加一条 `compile_fail` doctest。
 - 阶段决定默认值与锁定（`__resolve_default` / `__stage_locked`）：`Name => (Stage)` 即可，Alpha 默认
   false、Beta / GA 默认 true，GA / Deprecated 锁定；Deprecated 必须写默认值；宏语法没有 `lock`。
-  基准与零分配夹具的输入串要改写这些位，所以合成 Feature 别用 `GA` / `Deprecated`；改阶段标签
+  基准与零分配  夹具的输入串要改写这些位，所以合成 Feature 别用 `GA` / `Deprecated`；改阶段标签
   不动位布局与基线。
+- Feature 上只接受 doc 注释与可选的 `#[since = "…"]`（doc 在前）：`macro_rules!` 看不进 `meta`
+  片段，无法从任意属性里挑出 `#[since]`，所以没有通用的属性透传。
 
 ## 性能基线
 

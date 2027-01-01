@@ -57,6 +57,8 @@ pub trait Feature: __sealed::Sealed {
     /// 为 `true` 时锁定为 [`Feature::DEFAULT`]，任何试图覆盖它的解析都会失败。
     /// 由阶段决定：`GA` / `Deprecated` 恒为 `true`。
     const LOCK_TO_DEFAULT: bool;
+    /// 进入当前阶段的服务版本（`#[since = "…"]`）；未声明为 `None`。纯元数据。
+    const SINCE: Option<&'static str>;
 }
 
 /// 把一个 [`Feature`] 绑定到它所属的 set：只有 `feature_set!` 在 `S` 里声明的 Feature
@@ -126,6 +128,8 @@ pub struct Meta {
     pub stage: Stage,
     /// 是否锁定为默认值；由阶段决定（`GA` / `Deprecated` 为 `true`）。
     pub lock_to_default: bool,
+    /// 进入当前阶段的服务版本（`#[since = "…"]`）；未声明为 `None`。纯元数据，不影响解析与查询。
+    pub since: Option<&'static str>,
 }
 
 /// [`FeatureGate::known_features`] 的迭代项：一行 [`Meta`] 加上它的当前生效值
@@ -266,6 +270,7 @@ pub const fn __meta(
     default: bool,
     stage: Stage,
     lock_to_default: bool,
+    since: Option<&'static str>,
 ) -> Meta {
     Meta {
         name,
@@ -273,6 +278,7 @@ pub const fn __meta(
         default,
         stage,
         lock_to_default,
+        since,
     }
 }
 
@@ -328,6 +334,12 @@ pub const fn __stage_of(meta: &[Meta], name: &str) -> Stage {
 #[doc(hidden)]
 pub const fn __locked_of(meta: &[Meta], name: &str) -> bool {
     meta[__meta_index(meta, name)].lock_to_default
+}
+
+/// 从 `meta` 中按名取起始版本（宏展开用，const 上下文）。
+#[doc(hidden)]
+pub const fn __since_of(meta: &[Meta], name: &str) -> Option<&'static str> {
+    meta[__meta_index(meta, name)].since
 }
 /// 由元数据汇总默认 bitset（`default == true` 的位）。
 #[doc(hidden)]
@@ -860,6 +872,8 @@ macro_rules! __or_none {
 ///     /// 应用级 Feature。
 ///     pub struct AppFeatures;
 ///     CompactHashCheck => (Alpha),
+///     /// 进入 Beta 的服务版本，只进元数据。
+///     #[since = "1.4.0"]
 ///     LeaseCheckpoint => (Beta),
 ///     TxnModeWriteWithSharedBuffer => (GA),
 ///     LegacyV1 => (Deprecated, false),
@@ -870,6 +884,7 @@ macro_rules! __or_none {
 /// let gate = builder.build();
 /// assert!(gate.compact_hash_check());
 /// assert!(gate.lease_checkpoint());
+/// assert_eq!(LeaseCheckpoint::SINCE, Some("1.4.0"));
 /// assert!(gate.txn_mode_write_with_shared_buffer()); // GA：恒为开启且锁定
 /// assert!(!gate.legacy_v1()); // Deprecated：自动锁定为默认值
 /// assert_eq!(AppFeatures::META.len(), 4);
@@ -879,6 +894,9 @@ macro_rules! __or_none {
 /// 语法：`Name => (Stage)`，需要时再写第二个元素：`Name => (Stage, default)`。阶段决定默认值
 /// 与锁定，没有单独的 `lock` 开关：`Alpha` 默认关、`Beta` 默认开、`GA` 恒为开启且锁定——这三种
 /// 不写默认值就取阶段的值；`Deprecated` 自动锁定，默认值必须声明（已 GA 的 `true`，已移除的 `false`）。
+///
+/// Feature 上可写 doc 注释，以及可选的 `#[since = "1.4.0"]`：进入当前阶段的服务版本，只进元数据
+/// （[`Meta::since`]、[`Feature::SINCE`]），不影响解析与查询。属性顺序固定：doc 注释在前。
 ///
 /// 约束（违反即编译失败）：
 ///
@@ -1018,7 +1036,8 @@ macro_rules! feature_set {
         $(#[$set_meta:meta])*
         pub struct $set_name:ident;
         $(
-            $(#[$meta:meta])*
+            $(#[doc = $doc:literal])*
+            $(#[since = $since:literal])?
             $name:ident => ($stage:ident $(, $default:expr)?)
         ),* $(,)?
     ) => {
@@ -1027,7 +1046,7 @@ macro_rules! feature_set {
             enum [<__Idx_ $set_name>] { $($name),* }
 
             $(
-                $(#[$meta])*
+                $(#[doc = $doc])*
                 #[derive(Debug, Clone, Copy, Default)]
                 pub struct $name;
 
@@ -1043,6 +1062,8 @@ macro_rules! feature_set {
                     const STAGE: $crate::Stage = $crate::__stage_of(
                         <$set_name as $crate::FeatureSet>::META, Self::NAME);
                     const LOCK_TO_DEFAULT: bool = $crate::__locked_of(
+                        <$set_name as $crate::FeatureSet>::META, Self::NAME);
+                    const SINCE: Option<&'static str> = $crate::__since_of(
                         <$set_name as $crate::FeatureSet>::META, Self::NAME);
                 }
             )*
@@ -1068,6 +1089,7 @@ macro_rules! feature_set {
                             ),
                             $crate::Stage::$stage,
                             $crate::__stage_locked($crate::Stage::$stage),
+                            $crate::__or_none!($($since)?),
                         )
                     ),*
                 ];
@@ -1137,6 +1159,7 @@ mod tests {
     feature_set! {
         pub struct TestFeatures;
         A => (Alpha),
+        #[since = "0.3.0"]
         B => (Beta),
         C => (GA),
         D => (Deprecated, false),
@@ -1188,6 +1211,8 @@ mod tests {
             assert!(C::DEFAULT && C::LOCK_TO_DEFAULT);
             assert!(!D::DEFAULT && D::LOCK_TO_DEFAULT);
         }
+        assert_eq!(A::SINCE, None);
+        assert_eq!(B::SINCE, Some("0.3.0"));
     }
 
     #[test]
@@ -1272,22 +1297,51 @@ mod tests {
 
     #[test]
     fn feature_consts_derive_from_meta() {
-        type Row = (&'static str, u64, bool, Stage, bool);
+        type Row = (&'static str, u64, bool, Stage, bool, Option<&'static str>);
         let rows: &[Row] = &[
-            (A::NAME, A::MASK, A::DEFAULT, A::STAGE, A::LOCK_TO_DEFAULT),
-            (B::NAME, B::MASK, B::DEFAULT, B::STAGE, B::LOCK_TO_DEFAULT),
-            (C::NAME, C::MASK, C::DEFAULT, C::STAGE, C::LOCK_TO_DEFAULT),
-            (D::NAME, D::MASK, D::DEFAULT, D::STAGE, D::LOCK_TO_DEFAULT),
+            (
+                A::NAME,
+                A::MASK,
+                A::DEFAULT,
+                A::STAGE,
+                A::LOCK_TO_DEFAULT,
+                A::SINCE,
+            ),
+            (
+                B::NAME,
+                B::MASK,
+                B::DEFAULT,
+                B::STAGE,
+                B::LOCK_TO_DEFAULT,
+                B::SINCE,
+            ),
+            (
+                C::NAME,
+                C::MASK,
+                C::DEFAULT,
+                C::STAGE,
+                C::LOCK_TO_DEFAULT,
+                C::SINCE,
+            ),
+            (
+                D::NAME,
+                D::MASK,
+                D::DEFAULT,
+                D::STAGE,
+                D::LOCK_TO_DEFAULT,
+                D::SINCE,
+            ),
             (
                 TxnModeWriteWithSharedBuffer::NAME,
                 TxnModeWriteWithSharedBuffer::MASK,
                 TxnModeWriteWithSharedBuffer::DEFAULT,
                 TxnModeWriteWithSharedBuffer::STAGE,
                 TxnModeWriteWithSharedBuffer::LOCK_TO_DEFAULT,
+                TxnModeWriteWithSharedBuffer::SINCE,
             ),
         ];
         assert_eq!(rows.len(), TestFeatures::META.len());
-        for (name, mask, default, stage, locked) in rows {
+        for (name, mask, default, stage, locked, since) in rows {
             let meta = TestFeatures::META
                 .iter()
                 .find(|m| m.name == *name)
@@ -1296,6 +1350,7 @@ mod tests {
             assert_eq!(meta.default, *default, "{name}");
             assert_eq!(meta.stage, *stage, "{name}");
             assert_eq!(meta.lock_to_default, *locked, "{name}");
+            assert_eq!(meta.since, *since, "{name}");
         }
         // 声明顺序即位序号。
         for (i, meta) in TestFeatures::META.iter().enumerate() {
@@ -1313,7 +1368,8 @@ mod tests {
                     mask: 1,
                     default: false,
                     stage: Stage::Alpha,
-                    lock_to_default: false
+                    lock_to_default: false,
+                    since: None
                 }],
                 "x"
             ),

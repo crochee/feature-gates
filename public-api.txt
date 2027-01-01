@@ -145,6 +145,7 @@ pub feature_gates::Meta::default: bool
 pub feature_gates::Meta::lock_to_default: bool
 pub feature_gates::Meta::mask: u64
 pub feature_gates::Meta::name: &'static str
+pub feature_gates::Meta::since: core::option::Option<&'static str>
 pub feature_gates::Meta::stage: feature_gates::Stage
 impl core::clone::Clone for feature_gates::Meta
 pub fn feature_gates::Meta::clone(&self) -> Self
@@ -165,6 +166,7 @@ pub const feature_gates::Feature::DEFAULT: bool
 pub const feature_gates::Feature::LOCK_TO_DEFAULT: bool
 pub const feature_gates::Feature::MASK: u64
 pub const feature_gates::Feature::NAME: &'static str
+pub const feature_gates::Feature::SINCE: core::option::Option<&'static str>
 pub const feature_gates::Feature::STAGE: feature_gates::Stage
 pub trait feature_gates::FeatureOf<S: feature_gates::FeatureSet>: feature_gates::Feature
 pub trait feature_gates::FeatureSet: __sealed::Sealed + 'static

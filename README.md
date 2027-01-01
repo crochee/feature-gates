@@ -28,6 +28,7 @@ feature_set! {
     /// 是否开启 CompactHashCheck（Alpha 实验特性，默认关）
     CompactHashCheck => (Alpha),
     /// 是否启用租约检查点（Beta，默认开启）
+    #[since = "1.4.0"]
     LeaseCheckpoint => (Beta),
     /// TxnModeWriteWithSharedBuffer（GA：恒为开启、自动锁定，不必写默认值）
     TxnModeWriteWithSharedBuffer => (GA),
@@ -161,6 +162,8 @@ error: invalid value 'Nope=true' for '--feature-gates <FEATURE_GATES>':
 - 阶段决定默认值与锁定，在 `feature_set!` 展开时生效、没有单独的开关：`Alpha` 默认关、`Beta` 默认开、
   `GA` 恒为开启且不可关闭，这三种只写 `(Stage)`（偏离时再显式写默认值，`GA` 只能是 `true`）；
   `Deprecated` 自动锁定，默认值必须声明（已 GA 的特性为 `true`，已移除的为 `false`）。
+- 可选的 `#[since = "1.4.0"]`（doc 注释之后）记录 Feature 进入当前阶段的服务版本，进 `Meta::since`
+  与 `Feature::SINCE`；纯元数据，不影响解析与查询。`until` 不用写：它是历史，由下一版的 `since` 接替。
 - 锁定之后的下一步是删除。删掉的 Feature 成为未知 Feature，解析报 `Error::UnknownFeature`
   （附已知项列表）——与 etcd / Kubernetes 移除 gate 后的行为一致。
 
