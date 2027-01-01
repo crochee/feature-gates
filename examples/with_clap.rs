@@ -25,9 +25,10 @@ struct ArgsA {
     feature_gates: Option<FeatureGate<AppFeatures>>,
 }
 
-// ───────────── 方式 B：保留 String，通过 builder.parse_opt 应用 ─────────────
+// ───────────── 方式 B：保留 String，在业务代码里分层叠加 ─────────────
 //
-// 不依赖 clap feature，适合多层来源（如未来扩展）或想在业务代码里自定义错误处理的场景。
+// 适合多个来源（配置文件、环境变量、命令行）依次叠加，或想自定义错误处理：
+// `builder.try_parse` 可反复调用，后一层覆盖前一层。
 #[derive(Parser)]
 struct ArgsB {
     /// 切换到方式 B（仅用于演示，解析结果被忽略）
@@ -43,13 +44,14 @@ fn main() {
 
     let gate: FeatureGate<AppFeatures> = if use_b {
         let args = ArgsB::parse();
-        match AppFeatures::builder().parse_opt(args.feature_gates.as_deref()) {
-            Ok(builder) => builder.build(),
-            Err(e) => {
-                eprintln!("Feature Gate 解析失败: {e}");
-                std::process::exit(1);
-            }
+        let mut builder = AppFeatures::builder();
+        if let Some(raw) = args.feature_gates.as_deref()
+            && let Err(e) = builder.try_parse(raw)
+        {
+            eprintln!("Feature Gate 解析失败: {e}");
+            std::process::exit(1);
         }
+        builder.build()
     } else {
         let args = ArgsA::parse();
         args.feature_gates.unwrap_or_default()

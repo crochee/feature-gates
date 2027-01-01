@@ -82,10 +82,9 @@ fn bench_parse_error(c: &mut Criterion) {
 }
 
 fn bench_query(c: &mut Criterion) {
-    let gate = Big::builder()
-        .parse(&raw_pairs(64))
-        .expect("valid input")
-        .build();
+    let mut builder = Big::builder();
+    builder.try_parse(&raw_pairs(64)).expect("valid input");
+    let gate = builder.build();
     let mask = Mask::<Big>::of::<F00>() | Mask::of::<F01>() | Mask::of::<F62>();
 
     c.bench_function("query/is_enabled", |b| {

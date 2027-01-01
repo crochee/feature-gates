@@ -472,53 +472,10 @@ impl<S: FeatureSet> FeatureGateBuilder<S> {
         Ok(())
     }
 
-    /// 消耗式解析，便于链式调用
-    ///
-    /// # Errors
-    ///
-    /// 同 [`FeatureGateBuilder::try_parse`]。
-    pub fn parse(mut self, raw: &str) -> Result<Self, Error> {
-        self.try_parse(raw)?;
-        Ok(self)
-    }
-
-    /// 便捷方法：`raw` 为 `Some` 时才解析（原地）
-    ///
-    /// 典型的 clap 集成用法：
-    /// ```ignore
-    /// AppFeatures::builder()
-    ///     .try_parse_opt(args.feature_gates.as_deref())?;
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// 同 [`FeatureGateBuilder::try_parse`]；`None` 时恒为 `Ok(())`。
-    #[inline]
-    pub fn try_parse_opt(&mut self, raw: Option<&str>) -> Result<(), Error> {
-        match raw {
-            Some(s) => self.try_parse(s),
-            None => Ok(()),
-        }
-    }
-
-    /// 消耗式版本，便于链式调用
-    ///
-    /// ```ignore
-    /// let gate = AppFeatures::builder()
-    ///     .parse_opt(args.feature_gates.as_deref())?
-    ///     .build();
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// 同 [`FeatureGateBuilder::try_parse`]；`None` 时恒为 `Ok(())`。
-    #[inline]
-    pub fn parse_opt(mut self, raw: Option<&str>) -> Result<Self, Error> {
-        self.try_parse_opt(raw)?;
-        Ok(self)
-    }
-
     /// 冻结为 [`FeatureGate`]（`Copy`，与 `u64` 同布局）。
+    ///
+    /// `Option<&str>` 来源（如 clap 的 `Option<String>`）在调用点展开即可：
+    /// `if let Some(raw) = raw { builder.try_parse(raw)?; }`。
     #[must_use = "build 后的 gate 才有用"]
     #[inline]
     pub fn build(self) -> FeatureGate<S> {
@@ -841,7 +798,9 @@ macro_rules! __lock_or_false {
 ///     LegacyV1 => (Deprecated, false, lock = true),
 /// }
 ///
-/// let gate = AppFeatures::builder().parse("CompactHashCheck=true")?.build();
+/// let mut builder = AppFeatures::builder();
+/// builder.try_parse("CompactHashCheck=true")?;
+/// let gate = builder.build();
 /// assert!(gate.compact_hash_check());
 /// assert!(gate.lease_checkpoint());
 /// assert!(!gate.legacy_v1());
@@ -1275,10 +1234,7 @@ mod tests {
 
     #[test]
     fn parse_basic() {
-        let gate = TestFeatures::builder()
-            .parse("A=true,B=false")
-            .unwrap()
-            .build();
+        let gate = FeatureGate::<TestFeatures>::parse("A=true,B=false").unwrap();
         assert!(gate.a());
         assert!(!gate.b());
     }
@@ -1290,44 +1246,14 @@ mod tests {
     }
 
     #[test]
-    fn try_parse_opt_none_is_noop() {
-        let mut builder = TestFeatures::builder();
-        builder.try_parse_opt(None).unwrap();
-        let gate = builder.build();
-        assert!(!gate.a());
-    }
-
-    #[test]
-    fn try_parse_opt_some_applies() {
-        let mut builder = TestFeatures::builder();
-        builder.try_parse_opt(Some("A=true")).unwrap();
-        let gate = builder.build();
+    fn layers_compose_last_write_wins() {
+        // 多层来源：后一层覆盖前一层，同一层内最后一对生效
+        let mut b = TestFeatures::builder();
+        b.try_parse("A=true,B=true").unwrap();
+        b.try_parse("A=false,B=true,A=true").unwrap();
+        let gate = b.build();
         assert!(gate.a());
-    }
-
-    #[test]
-    fn parse_opt_chaining() {
-        let gate = TestFeatures::builder()
-            .parse_opt(Some("A=true,B=false"))
-            .unwrap()
-            .build();
-        assert!(gate.a());
-        assert!(!gate.b());
-
-        let gate = TestFeatures::builder()
-            .parse_opt(None::<&str>)
-            .unwrap()
-            .build();
-        assert!(!gate.a());
         assert!(gate.b());
-    }
-
-    #[test]
-    fn parse_opt_err_propagates() {
-        let err = TestFeatures::builder()
-            .parse_opt(Some("Nope=true"))
-            .unwrap_err();
-        assert!(matches!(err, Error::UnknownFeature { .. }));
     }
 
     #[test]
@@ -1339,24 +1265,13 @@ mod tests {
 
     #[test]
     fn parse_locked_rejected() {
-        assert!(TestFeatures::builder().parse("C=false").is_err());
-        assert!(TestFeatures::builder().parse("C=true").is_ok());
-    }
-
-    #[test]
-    fn multiple_parse_override() {
-        let gate = TestFeatures::builder()
-            .parse("A=true")
-            .unwrap()
-            .parse("A=false")
-            .unwrap()
-            .build();
-        assert!(!gate.a());
+        assert!(FeatureGate::<TestFeatures>::parse("C=false").is_err());
+        assert!(FeatureGate::<TestFeatures>::parse("C=true").is_ok());
     }
 
     #[test]
     fn copy_semantics() {
-        let gate = TestFeatures::builder().parse("A=true").unwrap().build();
+        let gate = FeatureGate::<TestFeatures>::parse("A=true").unwrap();
         let gate2 = gate;
         assert!(gate.a());
         assert!(gate2.a());
@@ -1529,7 +1444,7 @@ mod tests {
 
     #[test]
     fn is_enabled_named() {
-        let gate = TestFeatures::builder().parse("A=true").unwrap().build();
+        let gate = FeatureGate::<TestFeatures>::parse("A=true").unwrap();
         assert_eq!(gate.is_enabled_named("A"), Some(true));
         assert_eq!(gate.is_enabled_named("C"), Some(true));
         assert_eq!(gate.is_enabled_named("Nope"), None);
@@ -1537,7 +1452,7 @@ mod tests {
 
     #[test]
     fn debug_readable() {
-        let gate = TestFeatures::builder().parse("A=true").unwrap().build();
+        let gate = FeatureGate::<TestFeatures>::parse("A=true").unwrap();
         let s = format!("{gate:?}");
         assert!(s.contains("A: true"));
         assert!(s.contains("C: true"));
