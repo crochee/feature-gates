@@ -1,17 +1,6 @@
-//! etcd / Kubernetes 风格的 Feature Gate 库：用 [`feature_set!`] 声明 0–64 个 Feature，
-//! 得到一个与 `u64` 同布局的 [`FeatureGate`]，所有查询都编译成单次位测试。
-//!
-//! # 查询（热路径）
-//!
-//! 宏生成的访问器与 [`FeatureGate::is_enabled`] 一样，都是对存储位的一次测试；
-//! 批量查询用 [`Mask`]，按名查询走编译期哈希索引。
-//!
-//! # 解析
-//!
-//! [`FeatureGateBuilder::try_parse`] 是唯一的解析原语，可反复叠加；
-//! [`FeatureGate::parse`] 是它的单次便捷入口，也可直接作为 clap 的 `value_parser`
-//! （库本身不依赖 clap）。
-
+// README 即 crate 文档：rustdoc 把它当作根页渲染，其中的 Rust 代码块都是 doctest，
+// 与 `cargo test --doc` 一起跑，文档不可能和接口漂移。
+#![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 

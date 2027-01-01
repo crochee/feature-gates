@@ -2,67 +2,109 @@
 
 etcd / Kubernetes 风格的 Feature Gate：编译期索引 + `u64` bitset + clap 集成。
 
-- 零运行时依赖（仅 `paste`），Feature 名与默认值在编译期展开
-- 工具链：Rust 1.101+（edition 2024；`rust-version` 跟随最新 stable）
+- 零运行时依赖（仅 `paste`），Feature 名与默认值在编译期展开，0–64 个 Feature
 - `FeatureGate<S>` 是 `#[repr(transparent)]` 的 `u64`：`Copy`、无条件 `Send + Sync`
+- **查询是热路径**：访问器、`is_enabled::<F>()`、`any_enabled` / `all_enabled` 全部编译为一次位测试
 - 解析 `--feature-gates=Name1=true,Name2=false`：零堆分配、失败时原子（bits 不变）、同名 last-write-wins
 - `lock = true` 的 Feature 锁定为默认值，覆盖即报错
 
 ## 快速开始
 
 ```rust
-use feature_gates::{feature_set, Feature, FeatureGate};
+use feature_gates::{FeatureGate, Mask, feature_set};
 
 feature_set! {
     pub struct AppFeatures;
 
     /// 是否开启 CompactHashCheck（Alpha 实验特性）
     CompactHashCheck => (Alpha, false),
-    /// 是否启用租约检查点（Beta）
+    /// 是否启用租约检查点（Beta，默认开启）
     LeaseCheckpoint => (Beta, true),
     /// TxnModeWriteWithSharedBuffer（GA，锁定为 true）
     TxnModeWriteWithSharedBuffer => (GA, true, lock = true),
 }
 
-let gate = AppFeatures::builder()
-    .parse("CompactHashCheck=true,LeaseCheckpoint=false")?
-    .build();
+let gate = FeatureGate::<AppFeatures>::parse("CompactHashCheck=true,LeaseCheckpoint=false").unwrap();
 
 assert!(gate.compact_hash_check());
 assert!(!gate.lease_checkpoint());
 assert!(gate.txn_mode_write_with_shared_buffer()); // 锁定项恒为默认值
 
-// 批量组合查询
-let mask = CompactHashCheck::MASK | LeaseCheckpoint::MASK;
+// 批量组合查询：掩码只能由本 set 的 Feature 组成
+let mask = Mask::<AppFeatures>::of::<CompactHashCheck>() | Mask::of::<LeaseCheckpoint>();
 assert!(gate.any_enabled(mask));
+
+// 按名查询（配置、日志、HTTP 参数等运行时才知道的名字）
+assert_eq!(gate.is_enabled_named("LeaseCheckpoint"), Some(false));
+assert_eq!(gate.is_enabled_named("Nope"), None);
 ```
 
 访问器由宏生成的扩展 trait `<Set>Ext` 提供（如 `AppFeaturesExt`），因此 `feature_set!`
-所在模块即作用域内；const 上下文请用 `gate.is_enabled::<CompactHashCheck>()`。
+所在模块即作用域内；const 上下文请用 `gate.is_enabled::<CompactHashCheck>()`（`const fn`）。
 
-错误类型 `feature_gates::Error` 实现 `Display` + `std::error::Error`，覆盖未知 Feature
-（附已知项列表）、格式错误、锁定项覆盖三种情况。
+## 查询：全部是一次位测试
+
+`FeatureGate` 只有一条不变量：**存储位里每个锁定位都等于它的默认值**。它由两个构造点
+保证——`try_parse` 拒绝覆盖锁定项，`from_bits` 把锁定位归一化——所以任何查询都不需要
+归一化：
+
+| 查询 | 编译结果 |
+|---|---|
+| `gate.compact_hash_check()`（访问器） | 一次 `bit & mask != 0` |
+| `gate.is_enabled::<F>()` | 同上，`const fn`；`F` 必须属于本 set（`FeatureOf<S>`） |
+| `gate.any_enabled(mask)` / `all_enabled(mask)` | 同上，`mask: Mask<S>`，`const fn` |
+| `gate.is_enabled_named(name)` | 名字查表 + 一次位测试 |
+| `gate.known_features()` | 遍历 `Meta`，每项一次位测试 |
+
+`Mask<S>` 只能由该 set 自己的 Feature 组合（`Mask::of::<F>()`、`Mask::NONE`、`Mask::ALL`、`|`），
+拿另一个 set 的 Feature 来查询是编译错误，而不是静默读到未定义的位。
+
+按名查表按 set 大小在编译期选择策略：不超过 4 个 Feature 时线性扫描（约 1.4 ns），否则走
+编译期构建的哈希索引（约 4.9 ns，与位置无关）。
+
+## 解析
+
+`FeatureGateBuilder::try_parse` 是唯一的解析原语，可反复调用、层层叠加，后一层覆盖前一层，
+同一层内最后一对生效；任何一对非法都返回 [`Error`] 且 `builder` 保持不变。空输入
+（`""`、`",,,"`、纯空白）是 no-op。
+
+```rust
+# use feature_gates::feature_set;
+# feature_set! {
+#     pub struct AppFeatures;
+#     CompactHashCheck => (Alpha, false),
+#     LeaseCheckpoint => (Beta, true),
+# }
+let config_file_gates = "CompactHashCheck=true";
+let cli_gates = "LeaseCheckpoint=false,CompactHashCheck=false";
+
+let mut builder = AppFeatures::builder();
+builder.try_parse(config_file_gates).unwrap(); // 第一层：配置文件
+builder.try_parse(cli_gates).unwrap(); // 第二层：命令行覆盖配置
+let gate = builder.build();
+
+assert!(!gate.compact_hash_check()); // 命令行覆盖了配置文件
+assert!(!gate.lease_checkpoint());
+```
+
+语法：`Name=true|false`，逗号分隔，`Name` 两端与值两端的空白会被裁剪。错误类型
+`feature_gates::Error` 实现 `Display` + `std::error::Error`，覆盖未知 Feature（附已知项列表）、
+格式错误、锁定项覆盖三种情况。
 
 ## clap 集成
 
-`clap` 是可选 feature，**不引入 clap 依赖**：`feature_gates_parser::<S>()` 只返回
-`fn(&str) -> Result<FeatureGate<S>, String>`，由使用方自己的 clap 通过 `value_parser`
-接受。启用方需自行依赖 clap。
+`FeatureGate::<S>::parse` 本身就是 `fn(&str) -> Result<FeatureGate<S>, Error>`，clap 直接接受；
+库本身不依赖 clap，错误信息走 clap 标准格式。
 
 ```toml
 [dependencies]
-feature-gates = { version = "0.1", features = ["clap"] }
+feature-gates = "0.1"
 clap = { version = "4.6", features = ["derive"] }
 ```
 
-### 方式 A（推荐）：`value_parser` 一步到位
-
-clap 在参数解析阶段完成全部校验（格式、Feature 名、`LockToDefault`），失败即报错退出；
-`args.feature_gates` 直接是 `Option<FeatureGate<S>>`。
-
 ```rust
 use clap::Parser;
-use feature_gates::{feature_gates_parser, feature_set, FeatureGate};
+use feature_gates::{FeatureGate, feature_set};
 
 feature_set! {
     pub struct AppFeatures;
@@ -70,14 +112,16 @@ feature_set! {
     LeaseCheckpoint => (Beta, true),
 }
 
-#[derive(Parser)]
+#[derive(Parser, Debug)]
 struct Args {
-    #[arg(long, value_parser = feature_gates_parser::<AppFeatures>())]
+    #[arg(long, value_parser = FeatureGate::<AppFeatures>::parse)]
     feature_gates: Option<FeatureGate<AppFeatures>>,
 }
 
-let args = Args::parse();
+// 真实程序里用 `Args::parse()`；这里用 `parse_from` 便于演示
+let args = Args::parse_from(["app", "--feature-gates=CompactHashCheck=true"]);
 let gate = args.feature_gates.unwrap_or_default();
+assert!(gate.compact_hash_check());
 ```
 
 ```text
@@ -86,63 +130,56 @@ error: invalid value 'Nope=true' for '--feature-gates <FEATURE_GATES>':
        未知的 feature: Nope。已知: CompactHashCheck, LeaseCheckpoint
 ```
 
-### 方式 B：保留 `String` + `parse_opt`
+需要多个来源叠加时，参数保留为 `String`，在业务代码里用 `builder.try_parse` 逐层应用。
 
-不需要 `clap` feature，校验发生在业务代码里，适合多层来源叠加
-（`try_parse_opt` / `try_parse` 可反复应用）或自定义错误处理。
+## 编译期保证
 
-```rust
-#[derive(Parser)]
-struct Args {
-    #[arg(long)]
-    feature_gates: Option<String>,
-}
+以下约束由宏展开出的 `const` 断言拦下，每一条都有 `compile_fail` doctest 作为测试面
+（`cargo test --doc`）：
 
-let args = Args::parse();
-let gate = AppFeatures::builder()
-    .parse_opt(args.feature_gates.as_deref())?
-    .build();
-```
+- Feature 数量 ≤ 64
+- 两个 Feature 的 snake_case 访问器不重名
+- 访问器不与 `FeatureGate` 的固有方法名（`is_enabled`、`bits`、`parse` 等）冲突
 
-| | 方式 A：`value_parser` | 方式 B：`String` + `parse_opt` |
-|---|---|---|
-| clap feature | 需要 | 不需要 |
-| 校验时机 | clap 解析阶段（fail fast） | 业务代码调用时 |
-| 结果类型 | `Option<FeatureGate<S>>` | `Option<String>` |
-| 错误信息 | clap 标准格式（含 `--help` 集成） | 自定义 |
-| 扩展性 | 单来源 | 可多层叠加 |
+`Feature` / `FeatureSet` 是密封 trait：只能由 `feature_set!` 实现，每个 Feature 的常量全部按名
+派生自 set 的 `META` 表格，不可能与它漂移。
+
+## 性能
+
+`cargo bench --bench gate`（criterion 0.8 默认采样，rustc 1.101，x86_64 Linux 单机参考值）：
+
+| 用例 | 时间 |
+|---|---|
+| `try_parse` 1 对 | 18 ns |
+| `try_parse` 8 对 | 139 ns |
+| `try_parse` 64 对 | 1.19 µs |
+| `try_parse` 未知 Feature（错误路径） | 50 ns |
+| `is_enabled::<F>()` / 访问器 | ~0.48 ns |
+| `any_enabled` / `all_enabled` | ~0.73 ns |
+| `is_enabled_named`（≤ 4 个 Feature，线性扫描） | ~1.4 ns |
+| `is_enabled_named`（64 个 Feature，哈希索引，与位置无关） | ~4.9 ns |
+| `Debug` 格式化（64 个 Feature） | ~1.05 µs |
+
+成功解析与全部查询路径零堆分配（`tests/zero_alloc.rs` 以计数分配器门禁）。
 
 ## 运行示例
 
-`examples/with_clap.rs` 同时演示两种方式，`--use-b` 切到方式 B。示例声明了
-`required-features = ["clap"]`，命令需带 `--features clap`：
+`examples/with_clap.rs` 演示 clap 集成与多来源叠加，`--use-b` 切换：
 
 ```bash
-# 默认值
-cargo run --features clap --example with_clap
-
-# 显式开启 / 关闭默认开启的 Beta
-cargo run --features clap --example with_clap -- --feature-gates=CompactHashCheck=true
-cargo run --features clap --example with_clap -- --feature-gates=LeaseCheckpoint=false
-
-# 覆盖锁定 Feature：clap 在解析阶段就拒绝（exit 2）
-cargo run --features clap --example with_clap -- --feature-gates=TxnModeWriteWithSharedBuffer=false
-
-# 未知 Feature：clap 报错并列出已知项（exit 2）
-cargo run --features clap --example with_clap -- --feature-gates=Nope=true
-
-# 方式 B：业务代码处理错误（exit 1）
-cargo run --features clap --example with_clap -- --use-b --feature-gates=Nope=true
+cargo run --example with_clap
+cargo run --example with_clap -- --feature-gates=CompactHashCheck=true
+cargo run --example with_clap -- --feature-gates=Nope=true          # clap 报错，exit 2
+cargo run --example with_clap -- --use-b --feature-gates=Nope=true  # 业务代码处理错误，exit 1
 ```
 
 ## 测试
 
 ```bash
-cargo test                    # 纯核心库
-cargo test --features clap    # 含 clap value_parser 测试
-cargo clippy --all-targets --features clap
+cargo test                # 单元 + 零分配门禁 + doctest（含 compile_fail 保证）
+cargo clippy --all-targets --all-features -- -D warnings
 ```
 
 ## License
 
-MIT，见 [LICENSE](LICENSE)。
+MIT，见 [LICENSE](https://github.com/crochee/feature-gates/blob/master/LICENSE)。
