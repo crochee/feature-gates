@@ -6,7 +6,16 @@ etcd / Kubernetes 风格的 Feature Gate：编译期索引 + `u64` bitset + clap
 - `FeatureGate<S>` 是 `#[repr(transparent)]` 的 `u64`：`Copy`、无条件 `Send + Sync`
 - **查询是热路径**：访问器、`is_enabled::<F>()`、`any_enabled` / `all_enabled` 全部编译为一次位测试
 - 解析 `--feature-gates=Name1=true,Name2=false`：零堆分配、失败时原子（bits 不变）、同名 last-write-wins
-- `lock = true` 的 Feature 锁定为默认值，覆盖即报错
+- 阶段决定默认值与锁定：`(Alpha)` 默认关、`(Beta)` 默认开、`(GA)` 恒为开启且不可关闭；`Deprecated` 自动锁定；没有单独的 `lock` 开关
+
+## 适用范围
+
+它回答的是「这条代码路径在这个二进制里是否激活」：值在启动时由运维经 `--feature-gates`
+一次性确定，进程生命周期内不变，用来让一条代码路径跨版本渐进启用。相邻工具解决的是别的问题：
+
+- Cargo feature 决定代码是否**编入**，不是运行时是否激活；
+- `bitflags` 提供位标志运算，没有名字注册表、`--feature-gates` 解析与锁定语义；
+- Unleash / ConfigCat / OpenFeature 等 SDK 按用户、百分比、上下文在运行时动态评估并热更新。
 
 ## 快速开始
 
@@ -16,12 +25,12 @@ use feature_gates::{FeatureGate, Mask, feature_set};
 feature_set! {
     pub struct AppFeatures;
 
-    /// 是否开启 CompactHashCheck（Alpha 实验特性）
-    CompactHashCheck => (Alpha, false),
+    /// 是否开启 CompactHashCheck（Alpha 实验特性，默认关）
+    CompactHashCheck => (Alpha),
     /// 是否启用租约检查点（Beta，默认开启）
-    LeaseCheckpoint => (Beta, true),
-    /// TxnModeWriteWithSharedBuffer（GA，锁定为 true）
-    TxnModeWriteWithSharedBuffer => (GA, true, lock = true),
+    LeaseCheckpoint => (Beta),
+    /// TxnModeWriteWithSharedBuffer（GA：恒为开启、自动锁定，不必写默认值）
+    TxnModeWriteWithSharedBuffer => (GA),
 }
 
 let gate = FeatureGate::<AppFeatures>::parse("CompactHashCheck=true,LeaseCheckpoint=false").unwrap();
@@ -72,8 +81,8 @@ assert_eq!(gate.is_enabled_named("Nope"), None);
 # use feature_gates::feature_set;
 # feature_set! {
 #     pub struct AppFeatures;
-#     CompactHashCheck => (Alpha, false),
-#     LeaseCheckpoint => (Beta, true),
+#     CompactHashCheck => (Alpha),
+#     LeaseCheckpoint => (Beta),
 # }
 let config_file_gates = "CompactHashCheck=true";
 let cli_gates = "LeaseCheckpoint=false,CompactHashCheck=false";
@@ -89,7 +98,7 @@ assert!(!gate.lease_checkpoint());
 
 语法：`Name=true|false`，逗号分隔，`Name` 两端与值两端的空白会被裁剪。错误类型
 `feature_gates::Error` 实现 `Display` + `std::error::Error`，覆盖未知 Feature（附已知项列表）、
-格式错误、锁定项覆盖三种情况。
+格式错误、锁定项覆盖三种情况；`#[non_exhaustive]`，`match` 时请留通配分支。
 
 ## clap 集成
 
@@ -108,8 +117,8 @@ use feature_gates::{FeatureGate, feature_set};
 
 feature_set! {
     pub struct AppFeatures;
-    CompactHashCheck => (Alpha, false),
-    LeaseCheckpoint => (Beta, true),
+    CompactHashCheck => (Alpha),
+    LeaseCheckpoint => (Beta),
 }
 
 #[derive(Parser, Debug)]
@@ -143,6 +152,17 @@ error: invalid value 'Nope=true' for '--feature-gates <FEATURE_GATES>':
 
 `Feature` / `FeatureSet` 是密封 trait：只能由 `feature_set!` 实现，每个 Feature 的常量全部按名
 派生自 set 的 `META` 表格，不可能与它漂移。
+
+## 阶段与生命周期
+
+对齐 etcd / Kubernetes：`Alpha`（实验，默认关）→ `Beta`（预发布，默认开）→ `GA`（正式，
+自动锁定）→ **从 set 中删除**。特性下线时用 `Deprecated`（自动锁定）保留名字过渡。
+
+- 阶段决定默认值与锁定，在 `feature_set!` 展开时生效、没有单独的开关：`Alpha` 默认关、`Beta` 默认开、
+  `GA` 恒为开启且不可关闭，这三种只写 `(Stage)`（偏离时再显式写默认值，`GA` 只能是 `true`）；
+  `Deprecated` 自动锁定，默认值必须声明（已 GA 的特性为 `true`，已移除的为 `false`）。
+- 锁定之后的下一步是删除。删掉的 Feature 成为未知 Feature，解析报 `Error::UnknownFeature`
+  （附已知项列表）——与 etcd / Kubernetes 移除 gate 后的行为一致。
 
 ## 性能
 

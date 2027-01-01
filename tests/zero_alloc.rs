@@ -41,12 +41,12 @@ feature_set! {
 
     A => (Alpha, false),
     B => (Beta, true),
-    C => (GA, false),
-    D => (Deprecated, false),
+    C => (Alpha, false),
+    D => (Alpha, false),
     E => (Alpha, false),
     F => (Beta, true),
-    G => (GA, false),
-    H => (Deprecated, false),
+    G => (Alpha, false),
+    H => (Alpha, false),
 }
 
 const RAW: &str = "A=true,B=false,C=true,D=false,E=true,F=false,G=true,H=false";

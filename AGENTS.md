@@ -16,7 +16,7 @@ etcd / Kubernetes 风格 Feature Gate：编译期索引 + `u64` bitset + clap �
 ## Test seams
 
 - 单个用例：`cargo test --lib parse_atomic_on_error`
-- 编译期保证：`cargo test --doc`（`feature_set!` 文档里的 18 条 `compile_fail` doctest）
+- 编译期保证：`cargo test --doc`（`feature_set!` 文档里的 17 条 `compile_fail` doctest）
 - 零堆分配不变量：`cargo test --test zero_alloc`（计数分配器 + 错误路径阳性对照）
 - MSRV（= 最新 stable，当前 1.101，edition 2024）：`cargo +1.101.0 check --lib --all-features`
 - 全量门禁：`cargo test --all-features && cargo clippy --all-targets --all-features -- -D warnings`
@@ -42,6 +42,10 @@ etcd / Kubernetes 风格 Feature Gate：编译期索引 + `u64` bitset + clap �
   `u64` 寄存器累积，全部校验通过才写回 `self.bits`。
 - 宏里的 `RESERVED` 清单抄的是 `FeatureGate` 固有方法名；给 `FeatureGate` 加固有方法时必须
   同步它，并为新名字加一条 `compile_fail` doctest。
+- 阶段决定默认值与锁定（`__resolve_default` / `__stage_locked`）：`Name => (Stage)` 即可，Alpha 默认
+  false、Beta / GA 默认 true，GA / Deprecated 锁定；Deprecated 必须写默认值；宏语法没有 `lock`。
+  基准与零分配夹具的输入串要改写这些位，所以合成 Feature 别用 `GA` / `Deprecated`；改阶段标签
+  不动位布局与基线。
 
 ## 性能基线
 

@@ -17,22 +17,22 @@ use feature_gates::{Mask, feature_set};
 feature_set! {
     pub struct Big;
 
-    F00 => (Alpha, false), F01 => (Beta, true), F02 => (GA, false), F03 => (Deprecated, false),
-    F04 => (Alpha, false), F05 => (Beta, true), F06 => (GA, false), F07 => (Deprecated, false),
-    F08 => (Alpha, false), F09 => (Beta, true), F10 => (GA, false), F11 => (Deprecated, false),
-    F12 => (Alpha, false), F13 => (Beta, true), F14 => (GA, false), F15 => (Deprecated, false),
-    F16 => (Alpha, false), F17 => (Beta, true), F18 => (GA, false), F19 => (Deprecated, false),
-    F20 => (Alpha, false), F21 => (Beta, true), F22 => (GA, false), F23 => (Deprecated, false),
-    F24 => (Alpha, false), F25 => (Beta, true), F26 => (GA, false), F27 => (Deprecated, false),
-    F28 => (Alpha, false), F29 => (Beta, true), F30 => (GA, false), F31 => (Deprecated, false),
-    F32 => (Alpha, false), F33 => (Beta, true), F34 => (GA, false), F35 => (Deprecated, false),
-    F36 => (Alpha, false), F37 => (Beta, true), F38 => (GA, false), F39 => (Deprecated, false),
-    F40 => (Alpha, false), F41 => (Beta, true), F42 => (GA, false), F43 => (Deprecated, false),
-    F44 => (Alpha, false), F45 => (Beta, true), F46 => (GA, false), F47 => (Deprecated, false),
-    F48 => (Alpha, false), F49 => (Beta, true), F50 => (GA, false), F51 => (Deprecated, false),
-    F52 => (Alpha, false), F53 => (Beta, true), F54 => (GA, false), F55 => (Deprecated, false),
-    F56 => (Alpha, false), F57 => (Beta, true), F58 => (GA, false), F59 => (Deprecated, false),
-    F60 => (Alpha, false), F61 => (Beta, true), F62 => (GA, false), F63 => (Deprecated, false),
+    F00 => (Alpha, false), F01 => (Beta, true), F02 => (Alpha, false), F03 => (Alpha, false),
+    F04 => (Alpha, false), F05 => (Beta, true), F06 => (Alpha, false), F07 => (Alpha, false),
+    F08 => (Alpha, false), F09 => (Beta, true), F10 => (Alpha, false), F11 => (Alpha, false),
+    F12 => (Alpha, false), F13 => (Beta, true), F14 => (Alpha, false), F15 => (Alpha, false),
+    F16 => (Alpha, false), F17 => (Beta, true), F18 => (Alpha, false), F19 => (Alpha, false),
+    F20 => (Alpha, false), F21 => (Beta, true), F22 => (Alpha, false), F23 => (Alpha, false),
+    F24 => (Alpha, false), F25 => (Beta, true), F26 => (Alpha, false), F27 => (Alpha, false),
+    F28 => (Alpha, false), F29 => (Beta, true), F30 => (Alpha, false), F31 => (Alpha, false),
+    F32 => (Alpha, false), F33 => (Beta, true), F34 => (Alpha, false), F35 => (Alpha, false),
+    F36 => (Alpha, false), F37 => (Beta, true), F38 => (Alpha, false), F39 => (Alpha, false),
+    F40 => (Alpha, false), F41 => (Beta, true), F42 => (Alpha, false), F43 => (Alpha, false),
+    F44 => (Alpha, false), F45 => (Beta, true), F46 => (Alpha, false), F47 => (Alpha, false),
+    F48 => (Alpha, false), F49 => (Beta, true), F50 => (Alpha, false), F51 => (Alpha, false),
+    F52 => (Alpha, false), F53 => (Beta, true), F54 => (Alpha, false), F55 => (Alpha, false),
+    F56 => (Alpha, false), F57 => (Beta, true), F58 => (Alpha, false), F59 => (Alpha, false),
+    F60 => (Alpha, false), F61 => (Beta, true), F62 => (Alpha, false), F63 => (Alpha, false),
 }
 
 feature_set! {
@@ -40,8 +40,8 @@ feature_set! {
 
     Alpha => (Alpha, false),
     Beta => (Beta, true),
-    GA => (GA, true),
-    Dep => (Deprecated, false, lock = true),
+    GA => (GA),
+    Dep => (Deprecated, false),
 }
 
 /// 前 `n` 个 Feature 拼成的 `--feature-gates` 输入。

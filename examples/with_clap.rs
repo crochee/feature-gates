@@ -5,11 +5,11 @@ feature_set! {
     pub struct AppFeatures;
 
     /// 是否开启 CompactHashCheck（Alpha 实验特性）
-    CompactHashCheck => (Alpha, false),
+    CompactHashCheck => (Alpha),
     /// 是否启用租约检查点（Beta）
-    LeaseCheckpoint => (Beta, true),
-    /// TxnModeWriteWithSharedBuffer（GA，锁定为 true）
-    TxnModeWriteWithSharedBuffer => (GA, true, lock = true),
+    LeaseCheckpoint => (Beta),
+    /// TxnModeWriteWithSharedBuffer（GA：恒为开启、自动锁定）
+    TxnModeWriteWithSharedBuffer => (GA),
 }
 
 // ───────────── 方式 A（推荐）：clap value_parser 一步到位 ─────────────

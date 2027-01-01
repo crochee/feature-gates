@@ -12,15 +12,24 @@ pub use paste;
 // ==================== 公共类型 ====================
 
 /// Feature 的生命周期阶段（对齐 etcd / Kubernetes 的 `alpha/beta/ga/deprecated`）。
+///
+/// 生命周期：Alpha → Beta → GA（锁定）→ 从 set 中删除。删除后名字成为未知 Feature，
+/// 解析报 [`Error::UnknownFeature`]，与 etcd / Kubernetes 移除 gate 后的行为一致。
+///
+/// 阶段决定默认值与锁定，在 [`feature_set!`] 展开时生效、没有单独的开关：`Alpha` 默认关、
+/// `Beta` 默认开、`GA` 恒为开启且锁定——不写默认值就取这里的值；`Deprecated` 自动锁定，
+/// 默认值必须声明（已 GA 的为 `true`，已移除的为 `false`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Stage {
-    /// 实验特性，默认关闭。
+    /// 实验特性，默认关闭，可自由开关。
     Alpha,
-    /// 预发布特性，可以默认开启。
+    /// 预发布特性，默认开启，可自由开关。
     Beta,
-    /// 正式特性。
+    /// 正式特性：恒为开启、不可关闭——自动锁定。
     GA,
-    /// 已废弃，保留开关仅为兼容。
+    /// 已废弃：开关不再使用、只为兼容保留名字——自动锁定；默认值必须声明（已 GA 的为 `true`，
+    /// 已移除的为 `false`）。
     Deprecated,
 }
 
@@ -40,11 +49,12 @@ pub trait Feature: __sealed::Sealed {
     const MASK: u64;
     /// Feature 名，即 `--feature-gates` 中使用的标识符。
     const NAME: &'static str;
-    /// 默认值。
+    /// 默认值；不写时取阶段的默认（Alpha `false`，Beta / GA `true`）。
     const DEFAULT: bool;
     /// 生命周期阶段。
     const STAGE: Stage;
     /// 为 `true` 时锁定为 [`Feature::DEFAULT`]，任何试图覆盖它的解析都会失败。
+    /// 由阶段决定：`GA` / `Deprecated` 恒为 `true`。
     const LOCK_TO_DEFAULT: bool;
 }
 
@@ -99,23 +109,26 @@ pub trait FeatureSet: __sealed::Sealed + 'static {
 }
 
 /// 单个 Feature 的静态元数据。
+///
+/// 不标 `#[non_exhaustive]`：`feature_set!` 在下游 crate 展开时要构造它。
 #[derive(Debug, Clone, Copy)]
 pub struct Meta {
     /// Feature 名。
     pub name: &'static str,
     /// 该 Feature 的位掩码。
     pub mask: u64,
-    /// 默认值。
+    /// 默认值；不写时取阶段的默认（Alpha `false`，Beta / GA `true`）。
     pub default: bool,
     /// 生命周期阶段。
     pub stage: Stage,
-    /// 是否锁定为默认值。
+    /// 是否锁定为默认值；由阶段决定（`GA` / `Deprecated` 为 `true`）。
     pub lock_to_default: bool,
 }
 
 /// [`FeatureGate::known_features`] 的迭代项：一行 [`Meta`] 加上它的当前生效值
 /// （锁定项恒为默认值）。新增元数据字段只落在 [`Meta`] 一处。
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct FeatureInfo {
     /// 该 Feature 的静态元数据：名字、位、默认值、阶段、是否锁定。
     pub meta: &'static Meta,
@@ -124,7 +137,22 @@ pub struct FeatureInfo {
 }
 
 /// 解析 `--feature-gates` 时的错误。
+///
+/// `#[non_exhaustive]`：下游 `match` 需要通配分支。
+///
+/// ```compile_fail,E0004
+/// use feature_gates::Error;
+/// # fn main() {
+/// let error = Error::LockedFeature { name: "x", default: true, requested: false };
+/// match error {
+///     Error::UnknownFeature { .. } => {}
+///     Error::InvalidFormat { .. } => {}
+///     Error::LockedFeature { .. } => {}
+/// }
+/// # }
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
     /// 出现了未知的 Feature 名。
     UnknownFeature {
@@ -214,6 +242,29 @@ pub const fn __check_feature_names(names: &[&str], reserved: &[&str]) -> bool {
         i += 1;
     }
     true
+}
+
+/// 阶段决定锁定：`GA` / `Deprecated` 的开关不再使用，恒为锁定（宏展开用）。
+#[doc(hidden)]
+pub const fn __stage_locked(stage: Stage) -> bool {
+    matches!(stage, Stage::GA | Stage::Deprecated)
+}
+
+/// 阶段决定默认值（宏展开用）：不写默认值时 `Alpha` 为 `false`、`Beta` / `GA` 为 `true`；
+/// 显式写时 `Alpha` / `Beta` 可以偏离，`GA` 写 `false` 即编译失败；`Deprecated` 必须声明默认值。
+#[doc(hidden)]
+pub const fn __resolve_default(stage: Stage, explicit: Option<bool>) -> bool {
+    match (stage, explicit) {
+        (Stage::GA, Some(false)) => {
+            panic!("feature_set!: GA 的 Feature 恒为开启，不能声明默认值 false")
+        }
+        (_, Some(default)) => default,
+        (Stage::Alpha, None) => false,
+        (Stage::Beta | Stage::GA, None) => true,
+        (Stage::Deprecated, None) => panic!(
+            "feature_set!: Deprecated 的 Feature 必须声明默认值（已 GA 的为 true，已移除的为 false）"
+        ),
+    }
 }
 
 /// `name` 在 `meta` 中的下标；不存在即编译失败（宏生成的 `META` 必然包含它）。
@@ -763,12 +814,12 @@ fn cold_locked(name: &'static str, default: bool, requested: bool) -> Error {
 
 #[doc(hidden)]
 #[macro_export]
-macro_rules! __lock_or_false {
+macro_rules! __or_none {
     ($v:expr) => {
-        $v
+        Some($v)
     };
     () => {
-        false
+        None
     };
 }
 
@@ -782,9 +833,10 @@ macro_rules! __lock_or_false {
 /// feature_set! {
 ///     /// 应用级 Feature。
 ///     pub struct AppFeatures;
-///     CompactHashCheck => (Alpha, false),
-///     LeaseCheckpoint => (Beta, true),
-///     LegacyV1 => (Deprecated, false, lock = true),
+///     CompactHashCheck => (Alpha),
+///     LeaseCheckpoint => (Beta),
+///     TxnModeWriteWithSharedBuffer => (GA),
+///     LegacyV1 => (Deprecated, false),
 /// }
 ///
 /// let mut builder = AppFeatures::builder();
@@ -792,10 +844,15 @@ macro_rules! __lock_or_false {
 /// let gate = builder.build();
 /// assert!(gate.compact_hash_check());
 /// assert!(gate.lease_checkpoint());
-/// assert!(!gate.legacy_v1());
-/// assert_eq!(AppFeatures::META.len(), 3);
+/// assert!(gate.txn_mode_write_with_shared_buffer()); // GA：恒为开启且锁定
+/// assert!(!gate.legacy_v1()); // Deprecated：自动锁定为默认值
+/// assert_eq!(AppFeatures::META.len(), 4);
 /// # Ok::<(), feature_gates::Error>(())
 /// ```
+///
+/// 语法：`Name => (Stage)`，需要时再写第二个元素：`Name => (Stage, default)`。阶段决定默认值
+/// 与锁定，没有单独的 `lock` 开关：`Alpha` 默认关、`Beta` 默认开、`GA` 恒为开启且锁定——这三种
+/// 不写默认值就取阶段的值；`Deprecated` 自动锁定，默认值必须声明（已 GA 的 `true`，已移除的 `false`）。
 ///
 /// 约束（违反即编译失败）：
 ///
@@ -845,6 +902,27 @@ macro_rules! __lock_or_false {
 ///     FooBar => (Alpha, false),
 ///     Foo_Bar => (Alpha, false),
 /// }
+/// ```
+///
+/// 锁定由阶段决定，没有手动锁定的语法：
+///
+/// ```compile_fail
+/// use feature_gates::feature_set;
+/// feature_set! { pub struct Manual; Early => (Beta, true, lock = true), }
+/// ```
+///
+/// `GA` 恒为开启，不能声明默认值 `false`：
+///
+/// ```compile_fail,E0080
+/// use feature_gates::feature_set;
+/// feature_set! { pub struct Off; Stable => (GA, false), }
+/// ```
+///
+/// `Deprecated` 必须声明默认值（已 GA 的 `true`、已移除的 `false` 推不出来）：
+///
+/// ```compile_fail,E0080
+/// use feature_gates::feature_set;
+/// feature_set! { pub struct Missing; Legacy => (Deprecated), }
 /// ```
 ///
 /// 访问器名与 [`FeatureGate`] 的固有方法冲突（每个保留名一条）：
@@ -906,26 +984,6 @@ macro_rules! __lock_or_false {
 ///
 /// ```compile_fail,E0080
 /// use feature_gates::feature_set;
-/// feature_set! { pub struct Clash; FromBits => (Alpha, false), }
-/// ```
-///
-/// ```compile_fail,E0080
-/// use feature_gates::feature_set;
-/// feature_set! { pub struct Clash; Bits => (Alpha, false), }
-/// ```
-///
-/// ```compile_fail,E0080
-/// use feature_gates::feature_set;
-/// feature_set! { pub struct Clash; AnyEnabled => (Alpha, false), }
-/// ```
-///
-/// ```compile_fail,E0080
-/// use feature_gates::feature_set;
-/// feature_set! { pub struct Clash; AllEnabled => (Alpha, false), }
-/// ```
-///
-/// ```compile_fail,E0080
-/// use feature_gates::feature_set;
 /// feature_set! { pub struct Clash; Parse => (Alpha, false), }
 /// ```
 #[macro_export]
@@ -935,7 +993,7 @@ macro_rules! feature_set {
         pub struct $set_name:ident;
         $(
             $(#[$meta:meta])*
-            $name:ident => ($stage:ident, $default:expr $(, lock = $lock:expr)?)
+            $name:ident => ($stage:ident $(, $default:expr)?)
         ),* $(,)?
     ) => {
         $crate::paste::paste! {
@@ -978,9 +1036,12 @@ macro_rules! feature_set {
                         $crate::Meta {
                             name: stringify!($name),
                             mask: 1u64 << ([<__Idx_ $set_name>]::$name as u64),
-                            default: $default,
+                            default: $crate::__resolve_default(
+                                $crate::Stage::$stage,
+                                $crate::__or_none!($($default)?),
+                            ),
                             stage: $crate::Stage::$stage,
-                            lock_to_default: $crate::__lock_or_false!($($lock)?),
+                            lock_to_default: $crate::__stage_locked($crate::Stage::$stage),
                         }
                     ),*
                 ];
@@ -1049,10 +1110,10 @@ mod tests {
 
     feature_set! {
         pub struct TestFeatures;
-        A => (Alpha, false),
-        B => (Beta, true),
-        C => (GA, true, lock = true),
-        D => (GA, false, lock = true),
+        A => (Alpha),
+        B => (Beta),
+        C => (GA),
+        D => (Deprecated, false),
         TxnModeWriteWithSharedBuffer => (Beta, true),
     }
 
@@ -1075,6 +1136,44 @@ mod tests {
         assert!(!__check_feature_names(&["a", "parse"], RESERVED));
         assert!(!__check_feature_names(&["a", "a"], RESERVED));
         assert!(!__check_feature_names(&["a", "b", "a"], RESERVED));
+    }
+
+    #[test]
+    fn stage_decides_default_and_lock() {
+        for stage in [Stage::GA, Stage::Deprecated] {
+            assert!(__stage_locked(stage));
+        }
+        for stage in [Stage::Alpha, Stage::Beta] {
+            assert!(!__stage_locked(stage));
+        }
+        // 省略默认值：取阶段的默认
+        assert!(!__resolve_default(Stage::Alpha, None));
+        assert!(__resolve_default(Stage::Beta, None));
+        assert!(__resolve_default(Stage::GA, None));
+        // 显式默认值：Alpha / Beta 可偏离阶段默认，GA 只能是 true
+        assert!(__resolve_default(Stage::Alpha, Some(true)));
+        assert!(!__resolve_default(Stage::Beta, Some(false)));
+        assert!(__resolve_default(Stage::GA, Some(true)));
+        assert!(!__resolve_default(Stage::Deprecated, Some(false)));
+        // 宏层面：`(Alpha)` / `(Beta)` / `(GA)` 不写默认值，Deprecated 自动锁定
+        const {
+            assert!(!A::DEFAULT && !A::LOCK_TO_DEFAULT);
+            assert!(B::DEFAULT && !B::LOCK_TO_DEFAULT);
+            assert!(C::DEFAULT && C::LOCK_TO_DEFAULT);
+            assert!(!D::DEFAULT && D::LOCK_TO_DEFAULT);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "GA 的 Feature 恒为开启")]
+    fn ga_default_cannot_be_false() {
+        __resolve_default(Stage::GA, Some(false));
+    }
+
+    #[test]
+    #[should_panic(expected = "Deprecated 的 Feature 必须声明默认值")]
+    fn deprecated_default_is_required() {
+        __resolve_default(Stage::Deprecated, None);
     }
 
     #[test]
@@ -1187,7 +1286,7 @@ mod tests {
                     name: "x",
                     mask: 1,
                     default: false,
-                    stage: Stage::GA,
+                    stage: Stage::Alpha,
                     lock_to_default: false
                 }],
                 "x"
@@ -1393,7 +1492,7 @@ mod tests {
 
     feature_set! {
         pub struct Tiny;
-        Only => (Beta, true, lock = true),
+        Only => (GA),
     }
 
     feature_set! {

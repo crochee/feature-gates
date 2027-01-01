@@ -4,6 +4,17 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循
 [SemVer](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Changed
+
+- 阶段决定默认值与锁定：`Name => (Stage)` 就够了——`Alpha` 默认关、`Beta` 默认开、`GA` 恒为开启
+  且锁定（写 `false` 是编译错误）；`Deprecated` 自动锁定，默认值必须声明。与 etcd / Kubernetes 一致。
+  `Alpha` / `Beta` 需要偏离默认时再写 `(Stage, default)`；`feature_set!` 不再接受 `lock = …`，
+  写它是编译错误。
+- `Stage`、`Error`、`FeatureInfo` 标记为 `#[non_exhaustive]`：下游 `match` 需要通配分支。
+  `Meta` 保持可构造——`feature_set!` 在下游 crate 展开时要构造它。
+
 ## [0.1.0] — 2027-01-01
 
 首个版本。
@@ -32,4 +43,5 @@
   库本身不依赖 clap；`examples/with_clap.rs` 演示两种用法。
 - `benches/gate.rs`（criterion）与 `tests/zero_alloc.rs`（成功路径零堆分配门禁）。
 
+[Unreleased]: https://github.com/crochee/feature-gates/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/crochee/feature-gates/releases/tag/v0.1.0

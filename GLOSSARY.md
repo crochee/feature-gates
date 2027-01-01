@@ -17,14 +17,17 @@ _Avoid_: group、category、registry
 _Avoid_: config、state、settings
 
 **阶段（Stage）**:
-一个 **Feature** 在生命周期中所处的位置：Alpha（实验，默认关闭）、Beta（预发布）、GA（正式）、
-Deprecated（已废弃，开关仅为兼容保留）。
+一个 **Feature** 在生命周期中所处的位置：Alpha（实验，默认关闭）、Beta（预发布，默认开启）、
+GA（正式，恒为开启）、Deprecated（已废弃，开关仅为兼容保留，默认值需声明）。
+阶段决定 **默认值** 与 **锁定**：GA / Deprecated 自动锁定，Alpha / Beta 不锁定。
 
 **默认值（Default）**:
-没有任何 **输入串** 时一个 **Feature** 的取值。
+没有任何 **输入串** 时一个 **Feature** 的取值；不声明时取 **阶段** 的默认（Alpha false、Beta / GA true），
+**Deprecated** 必须声明。
 
 **锁定（Locked）**:
-一个 **Feature** 固定为其 **默认值**、拒绝任何覆盖的状态；**GA** 之后移除开关前的最后一站。
+一个 **Feature** 固定为其 **默认值**、拒绝任何覆盖的状态，由 **阶段** 决定、不可单独指定；
+**GA** 之后移除开关前的最后一站。
 
 **生效值（Effective value）**:
 查询时读到的 **Feature** 取值；**锁定** 的 Feature 恒为 **默认值**。
