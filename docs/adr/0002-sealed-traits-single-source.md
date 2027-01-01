@@ -20,5 +20,6 @@
 
 - 下游不能手写 `Feature` / `FeatureSet`；`feature_set!` 是唯一入口。
   需要非宏来源的 Feature（例如动态集合）不在此 crate 的范围内。
-- 新增一种 Feature 事实只需改 `Meta` 一处；宏自动派生。
+- 新增一种 Feature 事实只需改 `Meta` 与构造它的 `__meta`；宏自动派生。`Meta` 是
+  `#[non_exhaustive]` 的，加字段不是破坏性变更。
 - `Feature::NAME` / `STAGE` 保留（同样派生），不额外增加事实副本。

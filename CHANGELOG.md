@@ -12,8 +12,10 @@
   且锁定（写 `false` 是编译错误）；`Deprecated` 自动锁定，默认值必须声明。与 etcd / Kubernetes 一致。
   `Alpha` / `Beta` 需要偏离默认时再写 `(Stage, default)`；`feature_set!` 不再接受 `lock = …`，
   写它是编译错误。
-- `Stage`、`Error`、`FeatureInfo` 标记为 `#[non_exhaustive]`：下游 `match` 需要通配分支。
-  `Meta` 保持可构造——`feature_set!` 在下游 crate 展开时要构造它。
+- `Stage`、`Meta`、`Error`（含各变体）、`FeatureInfo` 标记为 `#[non_exhaustive]`：下游 `match` 需要
+  通配分支，`Meta` / `Error` 只能由本 crate 产生（宏经隐藏的 `__meta` 构造 `Meta`）——以后加变体
+  或字段都不是破坏性变更。
+- `feature_gates::paste` 改为 `#[doc(hidden)]`：它只为宏展开存在，不属于公开 API。
 
 ## [0.1.0] — 2027-01-01
 

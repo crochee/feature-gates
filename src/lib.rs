@@ -7,6 +7,7 @@
 use std::fmt;
 use std::marker::PhantomData;
 
+#[doc(hidden)]
 pub use paste;
 
 // ==================== 公共类型 ====================
@@ -110,8 +111,10 @@ pub trait FeatureSet: __sealed::Sealed + 'static {
 
 /// 单个 Feature 的静态元数据。
 ///
-/// 不标 `#[non_exhaustive]`：`feature_set!` 在下游 crate 展开时要构造它。
+/// `#[non_exhaustive]`：以后加元数据字段不是破坏性变更。`feature_set!` 在下游 crate 展开时
+/// 经隐藏的 `__meta` 构造它，下游自己没有理由构造。
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct Meta {
     /// Feature 名。
     pub name: &'static str,
@@ -138,12 +141,14 @@ pub struct FeatureInfo {
 
 /// 解析 `--feature-gates` 时的错误。
 ///
-/// `#[non_exhaustive]`：下游 `match` 需要通配分支。
+/// `#[non_exhaustive]`（枚举与各变体）：下游 `match` 需要通配分支；变体只能由解析失败产生，
+/// 以后加变体或字段都不是破坏性变更。
 ///
 /// ```compile_fail,E0004
-/// use feature_gates::Error;
+/// use feature_gates::{Error, FeatureGate, feature_set};
 /// # fn main() {
-/// let error = Error::LockedFeature { name: "x", default: true, requested: false };
+/// feature_set! { pub struct S; A => (Alpha), }
+/// let error = FeatureGate::<S>::parse("Nope=true").unwrap_err();
 /// match error {
 ///     Error::UnknownFeature { .. } => {}
 ///     Error::InvalidFormat { .. } => {}
@@ -155,6 +160,7 @@ pub struct FeatureInfo {
 #[non_exhaustive]
 pub enum Error {
     /// 出现了未知的 Feature 名。
+    #[non_exhaustive]
     UnknownFeature {
         /// 输入中的名字。
         name: String,
@@ -162,6 +168,7 @@ pub enum Error {
         known: Vec<&'static str>,
     },
     /// 某个 `Name=value` 对格式非法。
+    #[non_exhaustive]
     InvalidFormat {
         /// 出错的那一对原始文本。
         raw: String,
@@ -169,6 +176,7 @@ pub enum Error {
         reason: &'static str,
     },
     /// 试图把锁定 Feature 改成非默认值。
+    #[non_exhaustive]
     LockedFeature {
         /// Feature 名。
         name: &'static str,
@@ -248,6 +256,24 @@ pub const fn __check_feature_names(names: &[&str], reserved: &[&str]) -> bool {
 #[doc(hidden)]
 pub const fn __stage_locked(stage: Stage) -> bool {
     matches!(stage, Stage::GA | Stage::Deprecated)
+}
+
+/// 宏展开用：`Meta` 是 `#[non_exhaustive]` 的，下游 crate 里的 `feature_set!` 只能经它构造。
+#[doc(hidden)]
+pub const fn __meta(
+    name: &'static str,
+    mask: u64,
+    default: bool,
+    stage: Stage,
+    lock_to_default: bool,
+) -> Meta {
+    Meta {
+        name,
+        mask,
+        default,
+        stage,
+        lock_to_default,
+    }
 }
 
 /// 阶段决定默认值（宏展开用）：不写默认值时 `Alpha` 为 `false`、`Beta` / `GA` 为 `true`；
@@ -1033,16 +1059,16 @@ macro_rules! feature_set {
             impl $set_name {
                 pub const META: &'static [$crate::Meta] = &[
                     $(
-                        $crate::Meta {
-                            name: stringify!($name),
-                            mask: 1u64 << ([<__Idx_ $set_name>]::$name as u64),
-                            default: $crate::__resolve_default(
+                        $crate::__meta(
+                            stringify!($name),
+                            1u64 << ([<__Idx_ $set_name>]::$name as u64),
+                            $crate::__resolve_default(
                                 $crate::Stage::$stage,
                                 $crate::__or_none!($($default)?),
                             ),
-                            stage: $crate::Stage::$stage,
-                            lock_to_default: $crate::__stage_locked($crate::Stage::$stage),
-                        }
+                            $crate::Stage::$stage,
+                            $crate::__stage_locked($crate::Stage::$stage),
+                        )
                     ),*
                 ];
 

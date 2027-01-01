@@ -37,7 +37,12 @@ jobs:
       - run: cargo clippy --all-targets --all-features -- -D warnings
 
   test:
-    runs-on: ubuntu-latest
+    # 三个平台跑同一套单元 + 集成 + doctest；纯 Rust crate，平台差异只可能来自标准库行为
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
@@ -81,6 +86,22 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo package --locked --all-features
+
+  public-api:
+    # 公开 API 面基线（public-api.txt）：改动公开 API 的 PR 必须重新生成基线，diff 就出现在 PR 里供审阅。
+    # cargo-public-api 依赖 rustdoc-json 的 nightly 选项。工具与 nightly 都固定：基线里连
+    # nightly 独有的 auto trait 实现（Forget、Move）都有，任一变化都会让基线漂移。
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: nightly-2026-11-23
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2
+        with:
+          tool: cargo-public-api@0.53.0
+      - run: cargo +nightly public-api --all-features --simplified | diff -u public-api.txt - && echo "public-api unchanged"
 
   supply-chain:
     runs-on: ubuntu-latest

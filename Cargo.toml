@@ -10,7 +10,7 @@ documentation = "https://docs.rs/feature-gates"
 readme = "README.md"
 keywords = ["feature-gates", "feature-flag", "etcd", "kubernetes", "clap"]
 categories = ["config"]
-exclude = ["AGENTS.md", "GLOSSARY.md", "docs/", "deny.toml", ".github/"]
+exclude = ["AGENTS.md", "GLOSSARY.md", "docs/", "deny.toml", "public-api.txt", ".github/"]
 
 [dependencies]
 paste = "1.0.15"

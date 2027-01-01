@@ -12,6 +12,9 @@ etcd / Kubernetes 风格 Feature Gate：编译期索引 + `u64` bitset + clap �
 - bench: `cargo bench --bench gate`
 - package: `cargo package --locked --all-features`
 - supply chain: `cargo deny check`、`cargo audit --deny warnings --ignore RUSTSEC-2024-0436`
+- public-api: `cargo +nightly public-api --all-features --simplified > public-api.txt`（需
+  `cargo install cargo-public-api --locked`；CI 固定 0.53.0 + nightly-2026-11-23：输出含 nightly
+  独有的 auto trait，任一变化基线就漂，升级时用同一组合重新生成）
 
 ## Test seams
 
@@ -20,6 +23,8 @@ etcd / Kubernetes 风格 Feature Gate：编译期索引 + `u64` bitset + clap �
 - 零堆分配不变量：`cargo test --test zero_alloc`（计数分配器 + 错误路径阳性对照）
 - MSRV（= 最新 stable，当前 1.101，edition 2024）：`cargo +1.101.0 check --lib --all-features`
 - 全量门禁：`cargo test --all-features && cargo clippy --all-targets --all-features -- -D warnings`
+- 公开 API 基线：`cargo +nightly public-api --all-features --simplified | diff -u public-api.txt -`
+  （改公开 API 后重新生成基线并一起提交，CI 的 `public-api` job 跑的就是这条）
 
 ## Key patterns
 
@@ -77,7 +82,8 @@ etcd / Kubernetes 风格 Feature Gate：编译期索引 + `u64` bitset + clap �
 - 许可证：MIT（`LICENSE`）。
 - `rust-version` 跟随最新 stable（当前 1.101，edition 2024）。本机默认工具链若更旧
   （如 1.100.1），cargo 会因 `rust-version` 拒绝构建，需显式 `cargo +stable`。
-- CI 的触发分支是 `master`（`push` / `pull_request` / 每周 schedule）。
+- CI 的触发分支是 `master`（`push` / `pull_request` / 每周 schedule）；`test` job 跑
+  ubuntu / macos / windows 矩阵，`public-api` job 固定 nightly-2026-11-23 与 cargo-public-api 0.53.0。
 - Feature 数量范围 0–64，通常很少；边界 0、1、64、65 都有测试或 compile_fail doctest。
 
 ## Agent skills
