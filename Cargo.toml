@@ -10,7 +10,7 @@ documentation = "https://docs.rs/feature-gates"
 readme = "README.md"
 keywords = ["feature-gates", "feature-flag", "etcd", "kubernetes", "clap"]
 categories = ["config"]
-exclude = ["AGENTS.md", "deny.toml", ".github/"]
+exclude = ["AGENTS.md", "GLOSSARY.md", "docs/", "deny.toml", ".github/"]
 
 [dependencies]
 paste = "1.0.15"
@@ -22,7 +22,3 @@ criterion = "0.8.2"
 [[bench]]
 name = "gate"
 harness = false
-
-[[example]]
-name = "with_clap"
-path = "examples/with_clap.rs"
