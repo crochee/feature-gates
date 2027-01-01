@@ -1,6 +1,14 @@
 # feature-gates
 
+[![crates.io](https://img.shields.io/crates/v/feature-gates)](https://crates.io/crates/feature-gates)
+[![docs.rs](https://docs.rs/feature-gates/badge.svg)](https://docs.rs/feature-gates)
+[![CI](https://github.com/crochee/feature-gates/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/crochee/feature-gates/actions/workflows/ci.yml)
+[![MIT](https://img.shields.io/crates/l/feature-gates)](https://github.com/crochee/feature-gates/blob/master/LICENSE)
+
 etcd / Kubernetes 风格的 Feature Gate：`#[derive(FeatureSet)]` + 编译期索引 + 位集宽度自适应 + clap 集成。
+
+Startup feature gates for Rust, the way etcd and Kubernetes do them: declare an enum, parse
+`--feature-gates=Name=true` once at boot, then query with a single bit test. Zero runtime dependencies.
 
 - 声明只需一个 enum 和每个变体的阶段：`#[stage(Alpha)]`。默认值与锁定由阶段决定，没有别的开关
 - 零运行时依赖（编译期仅 syn / quote / proc-macro2）；0–256 个 Feature，位集 ≤ 64 个时就是单个 `u64`
