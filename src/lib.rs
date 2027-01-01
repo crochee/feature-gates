@@ -91,10 +91,10 @@ pub trait FeatureSet: __sealed::Sealed + 'static {
     const META: &'static [Meta];
     /// 由各 [`Meta::default`] 汇总的默认 bitset。
     const DEFAULT_BITS: u64 = compute_default_bits(Self::META);
+    /// 所有锁定 Feature 的位掩码。
+    const LOCKED_MASK: u64 = compute_locked_mask(Self::META);
     /// 锁定且默认开启的位；[`FeatureGate::from_bits`] 归一化时无条件生效。
     const LOCKED_ON_BITS: u64 = compute_locked_on_bits(Self::META);
-    /// 未锁定 Feature 的位掩码。
-    const UNLOCKED_MASK: u64 = compute_unlocked_mask(Self::META);
 }
 
 /// 单个 Feature 的静态元数据。
@@ -296,13 +296,13 @@ pub const fn compute_all_masks(meta: &[Meta]) -> u64 {
     m
 }
 
-/// 由元数据汇总未锁定 Feature 的位掩码。
+/// 由元数据汇总锁定 Feature 的位掩码。
 #[doc(hidden)]
-pub const fn compute_unlocked_mask(meta: &[Meta]) -> u64 {
+pub const fn compute_locked_mask(meta: &[Meta]) -> u64 {
     let mut m = 0u64;
     let mut i = 0;
     while i < meta.len() {
-        if !meta[i].lock_to_default {
+        if meta[i].lock_to_default {
             m |= meta[i].mask;
         }
         i += 1;
@@ -570,42 +570,39 @@ impl<S: FeatureSet> FeatureGate<S> {
         Ok(builder.build())
     }
 
-    /// 直接用裸 bitset 构造，不做校验。
+    /// 用裸 bitset 构造，并把锁定位归一化为各自的默认值——这是不变量的第二个构造点。
     ///
-    /// 超出 [`FeatureSet::META`] 定义的位会被 [`FeatureGate::bits`] 原样返回，
-    /// 但不会影响任何查询结果。
+    /// 超出 [`FeatureSet::META`] 的位原样保留（[`FeatureGate::bits`] 会返回它们），
+    /// 但 [`Mask`] 只能由已声明的 Feature 组成，所以没有任何查询会读到它们。
     #[inline(always)]
     pub const fn from_bits(bits: u64) -> Self {
         FeatureGate {
-            bits,
+            bits: (bits & !S::LOCKED_MASK) | S::LOCKED_ON_BITS,
             _marker: PhantomData,
         }
     }
 
-    /// 裸 bitset。锁定位的值不反映锁定 Feature 的生效值。
+    /// 位集。因为不变量已成立，它同时就是生效值；`from_bits(bits())` 幂等。
     #[inline(always)]
     pub const fn bits(&self) -> u64 {
         self.bits
     }
 
-    /// 编译期分派的单 Feature 查询：锁定项恒为 [`Feature::DEFAULT`]，其余取位测试。
+    /// 编译期分派的单 Feature 查询，编译为一次位测试。
+    ///
+    /// `F` 必须属于本 gate 的 set（[`FeatureOf`]）；锁定项的位已由构造点保证等于默认值。
     #[inline(always)]
     #[must_use]
     pub const fn is_enabled<F: FeatureOf<S>>(&self) -> bool {
-        if F::LOCK_TO_DEFAULT {
-            F::DEFAULT
-        } else {
-            (self.bits & F::MASK) != 0
-        }
+        (self.bits & F::MASK) != 0
     }
 
     /// 按名字查询（线性扫描 [`FeatureSet::META`]）；未知名字返回 `None`。
     pub fn is_enabled_named(&self, name: &str) -> Option<bool> {
-        let effective = (self.bits & S::UNLOCKED_MASK) | S::LOCKED_ON_BITS;
         S::META
             .iter()
             .find(|m| m.name == name)
-            .map(|m| (effective & m.mask) != 0)
+            .map(|m| (self.bits & m.mask) != 0)
     }
 
     /// `mask` 中任一位为 1 即为 `true`，编译为一次位测试。
@@ -624,13 +621,12 @@ impl<S: FeatureSet> FeatureGate<S> {
 
     /// 遍历全部 Feature 的元数据与当前生效值（锁定项恒为默认值）。
     pub fn known_features(&self) -> impl Iterator<Item = FeatureInfo> + '_ {
-        let effective = (self.bits & S::UNLOCKED_MASK) | S::LOCKED_ON_BITS;
         S::META.iter().map(move |m| FeatureInfo {
             name: m.name,
             default: m.default,
             stage: m.stage,
             lock_to_default: m.lock_to_default,
-            current: (effective & m.mask) != 0,
+            current: (self.bits & m.mask) != 0,
         })
     }
 }
@@ -983,6 +979,7 @@ macro_rules! feature_set {
             ///
             /// 必须为 trait 而非 inherent impl：`FeatureGate` 定义在本 crate，
             /// 下游 crate 无法为它写 inherent impl（E0116）。
+            #[allow(dead_code)]
             pub trait [<$set_name Ext>] {
                 $(
                     #[doc = concat!("`", stringify!($name), "` 当前是否开启")]
@@ -1282,6 +1279,88 @@ mod tests {
         assert!(gate.any_enabled(ab));
         assert!(!gate.all_enabled(ab));
         assert!(gate.all_enabled(Mask::<TestFeatures>::of::<A>()));
+    }
+
+    #[test]
+    fn from_bits_normalizes_locked_bits() {
+        // 锁定项 C(true) / D(false)：无论输入位如何，构造后都等于默认值。
+        let inputs = [0u64, u64::MAX, 0b1010, u64::MAX ^ (C::MASK | D::MASK)];
+        for raw in inputs {
+            let gate = FeatureGate::<TestFeatures>::from_bits(raw);
+            assert!(gate.c(), "{raw:#b}");
+            assert!(!gate.d(), "{raw:#b}");
+            assert_eq!(
+                gate.bits(),
+                (raw & !TestFeatures::LOCKED_MASK) | TestFeatures::LOCKED_ON_BITS
+            );
+            assert_eq!(
+                FeatureGate::<TestFeatures>::from_bits(gate.bits()).bits(),
+                gate.bits(),
+                "幂等"
+            );
+        }
+        // `META` 之外的位原样保留，且没有任何查询会读到它们。
+        let gate = FeatureGate::<TestFeatures>::from_bits(1 << 63);
+        assert!(gate.bits() & (1 << 63) != 0);
+        let unlocked = Mask::<TestFeatures>::of::<A>()
+            | Mask::of::<B>()
+            | Mask::of::<TxnModeWriteWithSharedBuffer>();
+        assert!(!gate.any_enabled(unlocked));
+        assert_eq!(
+            gate.known_features().filter(|i| i.current).count(),
+            1,
+            "只有锁定项 C 开启"
+        );
+    }
+
+    #[test]
+    fn every_query_path_agrees() {
+        // 不变量：所有查询都是对存储位的位测试，所以对任意输入、每个 Feature，
+        // 名字路径、遍历路径、批量路径与锁定规则全部一致。
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        for _ in 0..256 {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let gate = FeatureGate::<TestFeatures>::from_bits(seed);
+            for info in gate.known_features() {
+                let m = TestFeatures::META
+                    .iter()
+                    .find(|m| m.name == info.name)
+                    .unwrap();
+                let name = m.name;
+                assert_eq!(gate.is_enabled_named(name), Some(info.current), "{name}");
+                let single = Mask::<TestFeatures> {
+                    bits: m.mask,
+                    _marker: PhantomData,
+                };
+                assert_eq!(gate.any_enabled(single), info.current, "{name}");
+                assert_eq!(gate.all_enabled(single), info.current, "{name}");
+                if m.lock_to_default {
+                    assert_eq!(info.current, m.default, "{name}");
+                }
+            }
+        }
+        let all_on = FeatureGate::<TestFeatures>::from_bits(u64::MAX);
+        assert!(all_on.is_enabled::<A>() && all_on.is_enabled::<B>());
+        assert!(all_on.is_enabled::<C>() && !all_on.is_enabled::<D>());
+        assert!(all_on.is_enabled::<TxnModeWriteWithSharedBuffer>());
+    }
+
+    #[test]
+    fn is_enabled_is_const_fn() {
+        const GATE: FeatureGate<TestFeatures> = FeatureGate::<TestFeatures>::DEFAULT;
+        const A_DEFAULT: bool = GATE.is_enabled::<A>();
+        const B_DEFAULT: bool = GATE.is_enabled::<B>();
+        const C_DEFAULT: bool = GATE.is_enabled::<C>();
+        const FROM_BITS: FeatureGate<TestFeatures> = FeatureGate::<TestFeatures>::from_bits(0);
+        const C_FORCED_OFF: bool = FROM_BITS.is_enabled::<C>();
+        let (a, b, c) = std::hint::black_box((A_DEFAULT, B_DEFAULT, C_DEFAULT));
+        assert!(!a && b && c);
+        assert!(
+            std::hint::black_box(C_FORCED_OFF),
+            "锁定位在 const 构造时也被归一化"
+        );
     }
 
     #[test]
