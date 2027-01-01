@@ -1,0 +1,35 @@
+[package]
+name = "feature-gates"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+description = "etcd/k8s 风格 Feature Gate：编译期索引 + u64 bitset + clap 集成"
+license = "MIT"
+repository = "https://github.com/crochee/feature-gates"
+documentation = "https://docs.rs/feature-gates"
+readme = "README.md"
+keywords = ["feature-gates", "feature-flag", "etcd", "kubernetes", "clap"]
+categories = ["config"]
+exclude = ["AGENTS.md", "deny.toml", ".github/"]
+
+[dependencies]
+paste = "1.0.15"
+
+[features]
+default = []
+# 库本身不引用 `clap::`：`feature_gates_parser` 只返回 `fn(&str) -> Result<_, String>`，
+# 由下游自己的 clap 通过 `value_parser` 接受。启用方需自行依赖 clap。
+clap = []
+
+[dev-dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+criterion = "0.8.2"
+
+[[bench]]
+name = "gate"
+harness = false
+
+[[example]]
+name = "with_clap"
+path = "examples/with_clap.rs"
+required-features = ["clap"]

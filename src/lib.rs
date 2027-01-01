@@ -1,0 +1,924 @@
+//! etcd / Kubernetes 风格的 Feature Gate 库。
+//!
+//! # clap 集成
+//!
+//! 启用 `clap` feature 后，可以用 `feature_gates_parser` 作为
+//! `clap` 的 `value_parser`，让参数解析阶段就完成全部校验，结果
+//! 直接是 `Option<FeatureGate<S>>`：
+//!
+//! ```ignore
+//! use clap::Parser;
+//! use feature_gates::{feature_set, feature_gates_parser, FeatureGate};
+//!
+//! feature_set! {
+//!     pub struct AppFeatures;
+//!     CompactHashCheck => (Alpha, false),
+//!     LeaseCheckpoint => (Beta, true),
+//! }
+//!
+//! #[derive(Parser)]
+//! struct Args {
+//!     #[arg(long, value_parser = feature_gates_parser::<AppFeatures>())]
+//!     feature_gates: Option<FeatureGate<AppFeatures>>,
+//! }
+//!
+//! let args = Args::parse();
+//! let gate = args.feature_gates.unwrap_or_default();
+//! assert!(!gate.compact_hash_check());
+//! ```
+//!
+//! 不想引入 clap 依赖时，用 [`FeatureGateBuilder::parse_opt`] 也能达到同等简洁度。
+
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
+use std::fmt;
+use std::marker::PhantomData;
+
+pub use paste;
+
+// ==================== 公共类型 ====================
+
+/// Feature 的生命周期阶段（对齐 etcd / Kubernetes 的 `alpha/beta/ga/deprecated`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// 实验特性，默认关闭。
+    Alpha,
+    /// 预发布特性，可以默认开启。
+    Beta,
+    /// 正式特性。
+    GA,
+    /// 已废弃，保留开关仅为兼容。
+    Deprecated,
+}
+
+/// 单个 Feature 的编译期元数据。由 [`feature_set!`] 为每个 Feature 生成零大小类型并实现。
+pub trait Feature {
+    /// 该 Feature 在 bitset 中占据的位（`1 << 声明顺序`）。
+    const MASK: u64;
+    /// Feature 名，即 `--feature-gates` 中使用的标识符。
+    const NAME: &'static str;
+    /// 默认值。
+    const DEFAULT: bool;
+    /// 生命周期阶段。
+    const STAGE: Stage;
+    /// 为 `true` 时锁定为 [`Feature::DEFAULT`]，任何试图覆盖它的解析都会失败。
+    const LOCK_TO_DEFAULT: bool = false;
+}
+
+/// Feature set trait。由 [`feature_set!`] 宏自动实现。
+///
+/// `'static` 约束保证 `FeatureGate<S>` 满足 clap 的 `'static` 要求。
+pub trait FeatureSet: 'static {
+    /// 全部 Feature 的元数据，下标即位序号。
+    const META: &'static [Meta];
+    /// 由各 [`Meta::default`] 汇总的默认 bitset。
+    const DEFAULT_BITS: u64;
+    /// 所有锁定 Feature 的位掩码。
+    const LOCKED_MASK: u64;
+    /// 锁定且默认开启的位；查询时无条件生效。
+    const LOCKED_ON_BITS: u64;
+    /// 未锁定 Feature 的位掩码；查询时取自当前 bits。
+    const UNLOCKED_MASK: u64;
+}
+
+/// 单个 Feature 的静态元数据。
+#[derive(Debug, Clone, Copy)]
+pub struct Meta {
+    /// Feature 名。
+    pub name: &'static str,
+    /// 该 Feature 的位掩码。
+    pub mask: u64,
+    /// 默认值。
+    pub default: bool,
+    /// 生命周期阶段。
+    pub stage: Stage,
+    /// 是否锁定为默认值。
+    pub lock_to_default: bool,
+}
+
+/// [`FeatureGate::known_features`] 的迭代项：元数据 + 当前生效值。
+#[derive(Debug, Clone, Copy)]
+pub struct FeatureInfo {
+    /// Feature 名。
+    pub name: &'static str,
+    /// 默认值。
+    pub default: bool,
+    /// 生命周期阶段。
+    pub stage: Stage,
+    /// 是否锁定为默认值。
+    pub lock_to_default: bool,
+    /// 当前生效值（锁定项恒为 [`FeatureInfo::default`]）。
+    pub current: bool,
+}
+
+/// 解析 `--feature-gates` 时的错误。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    /// 出现了未知的 Feature 名。
+    UnknownFeature {
+        /// 输入中的名字。
+        name: String,
+        /// 该 Feature set 中全部已知 Feature 名。
+        known: Vec<&'static str>,
+    },
+    /// 某个 `Name=value` 对格式非法。
+    InvalidFormat {
+        /// 出错的那一对原始文本。
+        raw: String,
+        /// 失败原因。
+        reason: &'static str,
+    },
+    /// 试图把锁定 Feature 改成非默认值。
+    LockedFeature {
+        /// Feature 名。
+        name: &'static str,
+        /// 锁定的默认值。
+        default: bool,
+        /// 请求的值。
+        requested: bool,
+    },
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::UnknownFeature { name, known } => {
+                write!(f, "未知的 feature: {name}。已知: {}", known.join(", "))
+            }
+            Error::InvalidFormat { raw, reason } => {
+                write!(f, "格式错误: {raw}（{reason}）")
+            }
+            Error::LockedFeature {
+                name,
+                default,
+                requested,
+            } => write!(
+                f,
+                "feature {name} 已锁定为默认值 {default}，不能设为 {requested}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+// ==================== 编译期工具 ====================
+
+#[doc(hidden)]
+pub const fn __str_eq(a: &str, b: &str) -> bool {
+    let a = a.as_bytes();
+    let b = b.as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[doc(hidden)]
+pub const fn __check_feature_names(names: &[&str], reserved: &[&str]) -> bool {
+    let mut i = 0;
+    while i < names.len() {
+        let mut j = 0;
+        while j < reserved.len() {
+            if __str_eq(names[i], reserved[j]) {
+                return false;
+            }
+            j += 1;
+        }
+        let mut j = i + 1;
+        while j < names.len() {
+            if __str_eq(names[i], names[j]) {
+                return false;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// 由元数据汇总默认 bitset（`default == true` 的位）。
+pub const fn compute_default_bits(meta: &[Meta]) -> u64 {
+    let mut bits = 0u64;
+    let mut i = 0;
+    while i < meta.len() {
+        if meta[i].default {
+            bits |= meta[i].mask;
+        }
+        i += 1;
+    }
+    bits
+}
+
+/// 由元数据汇总锁定 Feature 的位掩码。
+pub const fn compute_locked_mask(meta: &[Meta]) -> u64 {
+    let mut m = 0u64;
+    let mut i = 0;
+    while i < meta.len() {
+        if meta[i].lock_to_default {
+            m |= meta[i].mask;
+        }
+        i += 1;
+    }
+    m
+}
+
+/// 由元数据汇总「锁定且默认开启」的位。
+pub const fn compute_locked_on_bits(meta: &[Meta]) -> u64 {
+    let mut b = 0u64;
+    let mut i = 0;
+    while i < meta.len() {
+        if meta[i].lock_to_default && meta[i].default {
+            b |= meta[i].mask;
+        }
+        i += 1;
+    }
+    b
+}
+
+/// 由元数据汇总未锁定 Feature 的位掩码。
+pub const fn compute_unlocked_mask(meta: &[Meta]) -> u64 {
+    let mut m = 0u64;
+    let mut i = 0;
+    while i < meta.len() {
+        if !meta[i].lock_to_default {
+            m |= meta[i].mask;
+        }
+        i += 1;
+    }
+    m
+}
+
+// ==================== Builder ====================
+
+/// 可变的 Feature Gate 构造器：从 [`FeatureSet::DEFAULT_BITS`] 出发，叠加若干次解析。
+pub struct FeatureGateBuilder<S: FeatureSet> {
+    bits: u64,
+    _marker: PhantomData<fn() -> S>,
+}
+
+impl<S: FeatureSet> FeatureGateBuilder<S> {
+    #[doc(hidden)]
+    #[inline]
+    pub fn new() -> Self {
+        Self {
+            bits: S::DEFAULT_BITS,
+            _marker: PhantomData,
+        }
+    }
+
+    /// 解析 `--feature-gates=Name1=true,Name2=false`（原地）。
+    ///
+    /// - **零堆分配**：只用两个 `u64` 寄存器累积
+    /// - **原子**：任何校验失败时 `self.bits` 完全不变
+    /// - **last-write-wins**：同名 Feature 多次出现，最后一次生效
+    ///
+    /// # Errors
+    ///
+    /// 格式非法、未知 Feature 或覆盖锁定 Feature 时返回 [`Error`]，且 `self` 保持不变。
+    pub fn try_parse(&mut self, raw: &str) -> Result<(), Error> {
+        let mut touched: u64 = 0;
+        let mut set_bits: u64 = 0;
+
+        for pair in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            let (name_str, val_str) = match pair.split_once('=') {
+                Some(x) => x,
+                None => return Err(cold_invalid_format(pair, "缺少 '='")),
+            };
+            let name_str = name_str.trim();
+            if name_str.is_empty() {
+                return Err(cold_invalid_format(pair, "缺少 feature 名"));
+            }
+            let value = match val_str.trim() {
+                "true" => true,
+                "false" => false,
+                _ => return Err(cold_invalid_format(pair, "值必须是 true 或 false")),
+            };
+            let meta = S::META
+                .iter()
+                .find(|m| m.name == name_str)
+                .ok_or_else(|| cold_unknown_feature(name_str, S::META))?;
+            if meta.lock_to_default && value != meta.default {
+                return Err(cold_locked(meta.name, meta.default, value));
+            }
+
+            touched |= meta.mask;
+            if value {
+                set_bits |= meta.mask;
+            } else {
+                set_bits &= !meta.mask;
+            }
+        }
+
+        self.bits = (self.bits & !touched) | set_bits;
+        Ok(())
+    }
+
+    /// 消耗式解析，便于链式调用
+    ///
+    /// # Errors
+    ///
+    /// 同 [`FeatureGateBuilder::try_parse`]。
+    pub fn parse(mut self, raw: &str) -> Result<Self, Error> {
+        self.try_parse(raw)?;
+        Ok(self)
+    }
+
+    /// 便捷方法：`raw` 为 `Some` 时才解析（原地）
+    ///
+    /// 典型的 clap 集成用法：
+    /// ```ignore
+    /// AppFeatures::builder()
+    ///     .try_parse_opt(args.feature_gates.as_deref())?;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// 同 [`FeatureGateBuilder::try_parse`]；`None` 时恒为 `Ok(())`。
+    #[inline]
+    pub fn try_parse_opt(&mut self, raw: Option<&str>) -> Result<(), Error> {
+        match raw {
+            Some(s) => self.try_parse(s),
+            None => Ok(()),
+        }
+    }
+
+    /// 消耗式版本，便于链式调用
+    ///
+    /// ```ignore
+    /// let gate = AppFeatures::builder()
+    ///     .parse_opt(args.feature_gates.as_deref())?
+    ///     .build();
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// 同 [`FeatureGateBuilder::try_parse`]；`None` 时恒为 `Ok(())`。
+    #[inline]
+    pub fn parse_opt(mut self, raw: Option<&str>) -> Result<Self, Error> {
+        self.try_parse_opt(raw)?;
+        Ok(self)
+    }
+
+    /// 冻结为 [`FeatureGate`]（`Copy`，与 `u64` 同布局）。
+    #[must_use = "build 后的 gate 才有用"]
+    #[inline]
+    pub fn build(self) -> FeatureGate<S> {
+        FeatureGate {
+            bits: self.bits,
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<S: FeatureSet> Default for FeatureGateBuilder<S> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<S: FeatureSet> fmt::Debug for FeatureGateBuilder<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FeatureGateBuilder")
+            .field("bits", &self.bits)
+            .finish()
+    }
+}
+
+// ==================== Frozen Gate ====================
+
+/// 冻结后的 Feature Gate。
+///
+/// `#[repr(transparent)]` — 与 `u64` 完全同布局。`PhantomData<fn() -> S>`
+/// 保证 auto traits（`Send`/`Sync`/`Unpin`）无条件满足，`Clone`/`Copy`
+/// 手动实现后无需 `S: Copy`。
+#[repr(transparent)]
+pub struct FeatureGate<S: FeatureSet> {
+    bits: u64,
+    _marker: PhantomData<fn() -> S>,
+}
+
+impl<S: FeatureSet> Clone for FeatureGate<S> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S: FeatureSet> Copy for FeatureGate<S> {}
+
+impl<S: FeatureSet> FeatureGate<S> {
+    /// 编译期默认 gate
+    pub const DEFAULT: Self = FeatureGate {
+        bits: S::DEFAULT_BITS,
+        _marker: PhantomData,
+    };
+
+    /// 从字符串解析并构建（`&str` 版本）
+    ///
+    /// ```ignore
+    /// let gate = FeatureGate::<AppFeatures>::parse("CompactHashCheck=true")?;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// 同 [`FeatureGateBuilder::try_parse`]。
+    pub fn parse(raw: &str) -> Result<Self, Error> {
+        let mut builder = FeatureGateBuilder::<S>::new();
+        builder.try_parse(raw)?;
+        Ok(builder.build())
+    }
+
+    /// 直接用裸 bitset 构造，不做校验。
+    ///
+    /// 超出 [`FeatureSet::META`] 定义的位会被 [`FeatureGate::bits`] 原样返回，
+    /// 但不会影响任何查询结果。
+    #[inline(always)]
+    pub const fn from_bits(bits: u64) -> Self {
+        FeatureGate {
+            bits,
+            _marker: PhantomData,
+        }
+    }
+
+    /// 裸 bitset。锁定位的值不反映锁定 Feature 的生效值。
+    #[inline(always)]
+    pub const fn bits(&self) -> u64 {
+        self.bits
+    }
+
+    /// 编译期分派的单 Feature 查询：锁定项恒为 [`Feature::DEFAULT`]，其余取位测试。
+    #[inline(always)]
+    #[must_use]
+    pub const fn is_enabled<F: Feature>(&self) -> bool {
+        if F::LOCK_TO_DEFAULT {
+            F::DEFAULT
+        } else {
+            (self.bits & F::MASK) != 0
+        }
+    }
+
+    /// 按名字查询（线性扫描 [`FeatureSet::META`]）；未知名字返回 `None`。
+    pub fn is_enabled_named(&self, name: &str) -> Option<bool> {
+        let effective = (self.bits & S::UNLOCKED_MASK) | S::LOCKED_ON_BITS;
+        S::META
+            .iter()
+            .find(|m| m.name == name)
+            .map(|m| (effective & m.mask) != 0)
+    }
+
+    /// `mask` 中任一位为 1 即为 `true`。不做锁定归一化，请用未锁定 Feature 的掩码。
+    #[inline(always)]
+    #[must_use]
+    pub const fn any_enabled(&self, mask: u64) -> bool {
+        (self.bits & mask) != 0
+    }
+
+    /// `mask` 中所有位均为 1 才为 `true`。不做锁定归一化，请用未锁定 Feature 的掩码。
+    #[inline(always)]
+    #[must_use]
+    pub const fn all_enabled(&self, mask: u64) -> bool {
+        (self.bits & mask) == mask
+    }
+
+    /// 遍历全部 Feature 的元数据与当前生效值（锁定项恒为默认值）。
+    pub fn known_features(&self) -> impl Iterator<Item = FeatureInfo> + '_ {
+        let effective = (self.bits & S::UNLOCKED_MASK) | S::LOCKED_ON_BITS;
+        S::META.iter().map(move |m| FeatureInfo {
+            name: m.name,
+            default: m.default,
+            stage: m.stage,
+            lock_to_default: m.lock_to_default,
+            current: (effective & m.mask) != 0,
+        })
+    }
+}
+
+impl<S: FeatureSet> Default for FeatureGate<S> {
+    #[inline]
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl<S: FeatureSet> fmt::Debug for FeatureGate<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FeatureGate { ")?;
+        let mut first = true;
+        for info in self.known_features() {
+            if !first {
+                f.write_str(", ")?;
+            }
+            first = false;
+            write!(f, "{}: {}", info.name, info.current)?;
+        }
+        f.write_str(" }")
+    }
+}
+
+// ==================== clap 集成 ====================
+
+/// clap `value_parser` 工厂。
+///
+/// 返回一个函数指针，可直接用于 `#[arg(value_parser = ...)]`。它在 clap
+/// 参数解析阶段就完成全部校验（格式、Feature 名、`LockToDefault`），
+/// 失败时 clap 报告错误并退出，无需业务代码额外检查。
+///
+/// # 用法
+///
+/// ```ignore
+/// #[derive(clap::Parser)]
+/// struct Args {
+///     #[arg(long, value_parser = feature_gates_parser::<AppFeatures>())]
+///     feature_gates: Option<FeatureGate<AppFeatures>>,
+/// }
+///
+/// let args = Args::parse();
+/// let gate = args.feature_gates.unwrap_or_default();
+/// ```
+///
+/// # 错误信息
+///
+/// clap 会把 `Error::Display` 的输出作为错误消息的一部分：
+///
+/// ```text
+/// error: invalid value 'Nope=true' for '--feature-gates <FEATURE_GATES>':
+///        未知的 feature: Nope。已知: CompactHashCheck, LeaseCheckpoint, ...
+/// ```
+#[cfg(feature = "clap")]
+pub fn feature_gates_parser<S: FeatureSet>() -> fn(&str) -> Result<FeatureGate<S>, String> {
+    fn parse<S: FeatureSet>(raw: &str) -> Result<FeatureGate<S>, String> {
+        FeatureGate::<S>::parse(raw).map_err(|e| e.to_string())
+    }
+    parse::<S>
+}
+
+// ==================== 冷路径辅助 ====================
+
+#[cold]
+#[inline(never)]
+fn cold_invalid_format(pair: &str, reason: &'static str) -> Error {
+    Error::InvalidFormat {
+        raw: pair.to_owned(),
+        reason,
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn cold_unknown_feature(name: &str, meta: &[Meta]) -> Error {
+    Error::UnknownFeature {
+        name: name.to_owned(),
+        known: meta.iter().map(|m| m.name).collect(),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn cold_locked(name: &'static str, default: bool, requested: bool) -> Error {
+    Error::LockedFeature {
+        name,
+        default,
+        requested,
+    }
+}
+
+// ==================== 宏 ====================
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __lock_or_false {
+    ($v:expr) => {
+        $v
+    };
+    () => {
+        false
+    };
+}
+
+/// 声明一个 Feature set：生成每个 Feature 的零大小类型 + [`Feature`] 实现、
+/// set 类型本身 + [`FeatureSet`] 实现，以及 `FeatureGate<Set>` 上的
+/// snake_case 访问器扩展 trait `<Set>Ext`。
+///
+/// ```
+/// use feature_gates::{feature_set, Feature};
+///
+/// feature_set! {
+///     /// 应用级 Feature。
+///     pub struct AppFeatures;
+///     CompactHashCheck => (Alpha, false),
+///     LeaseCheckpoint => (Beta, true),
+///     LegacyV1 => (Deprecated, false, lock = true),
+/// }
+///
+/// let gate = AppFeatures::builder().parse("CompactHashCheck=true")?.build();
+/// assert!(gate.compact_hash_check());
+/// assert!(gate.lease_checkpoint());
+/// assert!(!gate.legacy_v1());
+/// assert_eq!(AppFeatures::META.len(), 3);
+/// # Ok::<(), feature_gates::Error>(())
+/// ```
+///
+/// 约束（违反即编译失败）：
+///
+/// - Feature 数量 ≤ 64
+/// - Feature 名互不重复，且 snake_case 后不与 `FeatureGate` 固有方法名冲突
+#[macro_export]
+macro_rules! feature_set {
+    (
+        $(#[$set_meta:meta])*
+        pub struct $set_name:ident;
+        $(
+            $(#[$meta:meta])*
+            $name:ident => ($stage:ident, $default:expr $(, lock = $lock:expr)?)
+        ),* $(,)?
+    ) => {
+        $crate::paste::paste! {
+            #[allow(non_camel_case_types, dead_code)]
+            enum [<__Idx_ $set_name>] { $($name),* }
+
+            $(
+                $(#[$meta])*
+                #[derive(Debug, Clone, Copy, Default)]
+                pub struct $name;
+
+                impl $crate::Feature for $name {
+                    const MASK: u64 = 1u64 << ([<__Idx_ $set_name>]::$name as u64);
+                    const NAME: &'static str = stringify!($name);
+                    const DEFAULT: bool = $default;
+                    const STAGE: $crate::Stage = $crate::Stage::$stage;
+                    $(const LOCK_TO_DEFAULT: bool = $lock;)?
+                }
+            )*
+
+            $(#[$set_meta])*
+            #[derive(Debug, Clone, Copy)]
+            pub struct $set_name;
+
+            impl $set_name {
+                pub const META: &'static [$crate::Meta] = &[
+                    $(
+                        $crate::Meta {
+                            name: stringify!($name),
+                            mask: 1u64 << ([<__Idx_ $set_name>]::$name as u64),
+                            default: $default,
+                            stage: $crate::Stage::$stage,
+                            lock_to_default: $crate::__lock_or_false!($($lock)?),
+                        }
+                    ),*
+                ];
+
+                #[must_use]
+                pub fn builder() -> $crate::FeatureGateBuilder<Self> {
+                    $crate::FeatureGateBuilder::<Self>::new()
+                }
+            }
+
+            impl $crate::FeatureSet for $set_name {
+                const META: &'static [$crate::Meta] = <Self>::META;
+                const DEFAULT_BITS: u64 = $crate::compute_default_bits(<Self>::META);
+                const LOCKED_MASK: u64 = $crate::compute_locked_mask(<Self>::META);
+                const LOCKED_ON_BITS: u64 = $crate::compute_locked_on_bits(<Self>::META);
+                const UNLOCKED_MASK: u64 = $crate::compute_unlocked_mask(<Self>::META);
+            }
+
+            const _: () = assert!($set_name::META.len() <= 64);
+
+            const _: () = {
+                const NAMES: &[&str] = &[$(stringify!([<$name:snake>])),*];
+                const RESERVED: &[&str] = &[
+                    "is_enabled", "is_enabled_named", "known_features",
+                    "clone", "clone_from", "fmt", "default", "builder",
+                    "from_bits", "bits", "any_enabled", "all_enabled",
+                    "DEFAULT", "parse",
+                ];
+                assert!(
+                    $crate::__check_feature_names(NAMES, RESERVED),
+                    "\nfeature_set! 检测到方法名冲突：请重命名冲突的 Feature。"
+                );
+            };
+
+            /// [`feature_set!`] 为 `$set_name` 生成的访问器扩展 trait。
+            ///
+            /// 必须为 trait 而非 inherent impl：`FeatureGate` 定义在本 crate，
+            /// 下游 crate 无法为它写 inherent impl（E0116）。
+            pub trait [<$set_name Ext>] {
+                $(
+                    #[doc = concat!("`", stringify!($name), "` 当前是否开启")]
+                    #[must_use]
+                    fn [<$name:snake>](&self) -> bool;
+                )*
+            }
+
+            impl [<$set_name Ext>] for $crate::FeatureGate<$set_name> {
+                $(
+                    #[inline(always)]
+                    fn [<$name:snake>](&self) -> bool {
+                        self.is_enabled::<$name>()
+                    }
+                )*
+            }
+        }
+    };
+}
+
+// ==================== 测试 ====================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    feature_set! {
+        pub struct TestFeatures;
+        A => (Alpha, false),
+        B => (Beta, true),
+        C => (GA, true, lock = true),
+        D => (GA, false, lock = true),
+        TxnModeWriteWithSharedBuffer => (Beta, true),
+    }
+
+    #[test]
+    fn layout_is_u64() {
+        assert_eq!(std::mem::size_of::<FeatureGate<TestFeatures>>(), 8);
+        assert_eq!(std::mem::align_of::<FeatureGate<TestFeatures>>(), 8);
+    }
+
+    #[test]
+    fn feature_gate_is_send_sync_static_copy() {
+        fn assert_traits<T: Send + Sync + 'static + Copy + Clone>() {}
+        fn assert_auto_traits<T: Send + Sync + 'static>() {}
+        assert_traits::<FeatureGate<TestFeatures>>();
+        assert_auto_traits::<FeatureGateBuilder<TestFeatures>>();
+    }
+
+    #[test]
+    fn defaults() {
+        let gate = TestFeatures::builder().build();
+        assert!(!gate.a());
+        assert!(gate.b());
+        assert!(gate.c());
+        assert!(!gate.d());
+        // 覆盖 paste 的 snake_case 转换与 `is_enabled::<F>()` 泛型路径
+        assert!(gate.txn_mode_write_with_shared_buffer());
+        assert!(gate.is_enabled::<TxnModeWriteWithSharedBuffer>());
+    }
+
+    #[test]
+    fn parse_basic() {
+        let gate = TestFeatures::builder()
+            .parse("A=true,B=false")
+            .unwrap()
+            .build();
+        assert!(gate.a());
+        assert!(!gate.b());
+    }
+
+    #[test]
+    fn feature_gate_parse_direct() {
+        let gate = FeatureGate::<TestFeatures>::parse("A=true").unwrap();
+        assert!(gate.a());
+    }
+
+    #[test]
+    fn try_parse_opt_none_is_noop() {
+        let mut builder = TestFeatures::builder();
+        builder.try_parse_opt(None).unwrap();
+        let gate = builder.build();
+        assert!(!gate.a());
+    }
+
+    #[test]
+    fn try_parse_opt_some_applies() {
+        let mut builder = TestFeatures::builder();
+        builder.try_parse_opt(Some("A=true")).unwrap();
+        let gate = builder.build();
+        assert!(gate.a());
+    }
+
+    #[test]
+    fn parse_opt_chaining() {
+        let gate = TestFeatures::builder()
+            .parse_opt(Some("A=true,B=false"))
+            .unwrap()
+            .build();
+        assert!(gate.a());
+        assert!(!gate.b());
+
+        let gate = TestFeatures::builder()
+            .parse_opt(None::<&str>)
+            .unwrap()
+            .build();
+        assert!(!gate.a());
+        assert!(gate.b());
+    }
+
+    #[test]
+    fn parse_opt_err_propagates() {
+        let err = TestFeatures::builder()
+            .parse_opt(Some("Nope=true"))
+            .unwrap_err();
+        assert!(matches!(err, Error::UnknownFeature { .. }));
+    }
+
+    #[test]
+    fn parse_atomic_on_error() {
+        let mut b = TestFeatures::builder();
+        assert!(b.try_parse("B=false,Nope=true").is_err());
+        assert!(b.build().b());
+    }
+
+    #[test]
+    fn parse_locked_rejected() {
+        assert!(TestFeatures::builder().parse("C=false").is_err());
+        assert!(TestFeatures::builder().parse("C=true").is_ok());
+    }
+
+    #[test]
+    fn multiple_parse_override() {
+        let gate = TestFeatures::builder()
+            .parse("A=true")
+            .unwrap()
+            .parse("A=false")
+            .unwrap()
+            .build();
+        assert!(!gate.a());
+    }
+
+    #[test]
+    fn copy_semantics() {
+        let gate = TestFeatures::builder().parse("A=true").unwrap().build();
+        let gate2 = gate;
+        assert!(gate.a());
+        assert!(gate2.a());
+    }
+
+    #[test]
+    fn batch_query_api() {
+        let gate = TestFeatures::builder()
+            .parse("A=true,B=false")
+            .unwrap()
+            .build();
+        let ab = A::MASK | B::MASK;
+        assert!(gate.any_enabled(ab));
+        assert!(!gate.all_enabled(ab));
+        assert!(gate.all_enabled(A::MASK));
+    }
+
+    #[test]
+    fn is_enabled_named() {
+        let gate = TestFeatures::builder().parse("A=true").unwrap().build();
+        assert_eq!(gate.is_enabled_named("A"), Some(true));
+        assert_eq!(gate.is_enabled_named("C"), Some(true));
+        assert_eq!(gate.is_enabled_named("Nope"), None);
+    }
+
+    #[test]
+    fn debug_readable() {
+        let gate = TestFeatures::builder().parse("A=true").unwrap().build();
+        let s = format!("{gate:?}");
+        assert!(s.contains("A: true"));
+        assert!(s.contains("C: true"));
+    }
+
+    #[test]
+    fn default_impl() {
+        let gate: FeatureGate<TestFeatures> = Default::default();
+        assert!(!gate.a());
+        assert!(gate.b());
+    }
+
+    #[cfg(feature = "clap")]
+    #[test]
+    fn clap_parser_ok() {
+        let parser = feature_gates_parser::<TestFeatures>();
+        let gate = parser("A=true,B=false").unwrap();
+        assert!(gate.a());
+        assert!(!gate.b());
+    }
+
+    #[cfg(feature = "clap")]
+    #[test]
+    fn clap_parser_err_unknown() {
+        let parser = feature_gates_parser::<TestFeatures>();
+        let err = parser("Nope=true").unwrap_err();
+        assert!(err.contains("Nope"));
+        assert!(err.contains("A"));
+    }
+
+    #[cfg(feature = "clap")]
+    #[test]
+    fn clap_parser_err_locked() {
+        let parser = feature_gates_parser::<TestFeatures>();
+        let err = parser("C=false").unwrap_err();
+        assert!(err.contains("C"));
+        assert!(err.contains("锁定"));
+    }
+}

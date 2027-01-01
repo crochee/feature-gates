@@ -1,0 +1,32 @@
+# cargo-deny 配置：许可证、来源、重复依赖与已知漏洞。
+# 本地运行：cargo deny check
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = [
+    # paste 已停止维护（无修复版本）。它是编译期 proc-macro，不进入产物，
+    # 且无已知漏洞。去掉它需要放弃宏生成的 snake_case 访问器或自行实现 ident 拼接。
+    { id = "RUSTSEC-2024-0436", reason = "unmaintained build-time proc-macro, no vulnerability, no fixed version" },
+]
+
+[licenses]
+version = 2
+confidence-threshold = 0.93
+# 与实际依赖图一致（`cargo deny list`）：运行时只有 paste（MIT OR Apache-2.0）。
+allow = [
+    "MIT",
+    "Apache-2.0",
+]
+
+[bans]
+multiple-versions = "warn"
+# 运行时依赖只有 paste；其余重复版本来自 dev-dependencies（criterion 树）。
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
