@@ -7,6 +7,7 @@
 use std::fmt;
 use std::marker::PhantomData;
 
+#[doc(inline)]
 pub use feature_gates_derive::FeatureSet;
 
 // ==================== 公共类型 ====================

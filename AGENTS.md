@@ -15,6 +15,8 @@ Cargo workspace（`crates/` 布局）：`crates/feature-gates`（库）与 `crat
 - package: `cargo package -p feature-gates-derive --locked && cargo package -p feature-gates --locked --all-features --list`
   （库依赖的 derive 未发布时无法完整验证；发布 derive 后再 `cargo package -p feature-gates --locked --all-features`）
 - supply chain: `cargo deny check`、`cargo audit --deny warnings`
+- semver: `cargo semver-checks -p feature-gates --baseline-rev v0.2.0`（需
+  `cargo install cargo-semver-checks --locked`；CI 的 `semver` job 与最新 tag 对比，HEAD 即最新 tag 时跳过）
 - public-api: `cargo +nightly public-api -p feature-gates --all-features --simplified > public-api.txt`（需
   `cargo install cargo-public-api --locked`；CI 固定 0.53.0 + nightly-2026-11-23：输出含 nightly
   独有的 auto trait，任一变化基线就漂，升级时用同一组合重新生成）
@@ -98,7 +100,8 @@ x86_64 Linux，单机参考值；除注明外为 64 个 Feature 的 set）：
 - 包名必须是 `feature-gates`：`feature-gate` 在 crates.io 上归 `sunsided` 所有（0.1.1，未 yank），
   用它 `cargo publish` 会直接拒绝。GitHub 仓库为 `crochee/feature-gates`，`repository` 字段指向它。
 - 发布顺序：先 `feature-gates-derive`，再 `feature-gates`；两者版本号同步，库的依赖
-  `version` 必须等于 derive 已发布的版本。
+  `version` 必须等于 derive 已发布的版本。打 tag `vX.Y.Z` 在两个 crate 发布之后：CI 的 `semver`
+  job 以最新 tag 为基线，tag 必须指向已发布的 commit。
 - 编译期依赖 syn / quote / proc-macro2 声明在根 `Cargo.toml` 的 `[workspace.dependencies]`
   （`default-features = false`）；运行时零依赖。derive 展开的代码引用 `::feature_gates` 路径，
   下游不能给依赖改名（与 serde 相同的约定）。

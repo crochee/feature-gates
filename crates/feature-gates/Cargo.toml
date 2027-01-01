@@ -1,6 +1,6 @@
 [package]
 name = "feature-gates"
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 rust-version.workspace = true
 description = "etcd/k8s 风格 Feature Gate：derive 声明 + 编译期索引 + 宽度自适应位集 + clap 集成"
@@ -13,7 +13,7 @@ categories = ["config"]
 
 [dependencies]
 # 版本号与 derive 同步：发布时先发 feature-gates-derive，再发本 crate。
-feature-gates-derive = { version = "0.1.0", path = "../feature-gates-derive" }
+feature-gates-derive = { version = "0.2.0", path = "../feature-gates-derive" }
 
 [dev-dependencies]
 clap.workspace = true

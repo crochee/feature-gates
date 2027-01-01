@@ -1,6 +1,6 @@
 [package]
 name = "feature-gates-derive"
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 rust-version.workspace = true
 description = "feature-gates 的 #[derive(FeatureSet)]：请通过 feature_gates::FeatureSet 使用，不要直接依赖本 crate"

@@ -6,31 +6,53 @@
 
 ## [Unreleased]
 
+## [0.2.0] — 2027-01-01
+
+破坏性重写：声明方式从 `feature_set!` 宏改为 `#[derive(FeatureSet)]`，公开面从 25 项收敛到 12 项，
+Feature 上限从 64 提到 256。0.1.0 的 API 全部移除，迁移等于重写声明（通常只是换个语法）。
+
+### Added
+
+- `#[derive(FeatureSet)]`（由 `feature_gates::FeatureSet` 重导出，不要直接依赖
+  `feature-gates-derive`）：声明一个无字段 enum，每个变体带 `#[stage(…)]`。derive 在 enum 上生成
+  `ALL`、`name()`、`stage()`、`since()`、`enabled_by_default()`；不生成 `Debug` / `Clone` / `Copy`。
+- `#[stage(Stage, default = <bool>, since = "<版本>")]`：阶段决定默认值与锁定——`Alpha` 默认关、
+  `Beta` 默认开、`GA` 恒为开启且锁定（不能声明 `default`）、`Deprecated` 自动锁定且 `default`
+  必须声明。`Alpha` / `Beta` 偏离阶段默认时才写 `default`；没有单独的 `lock` 开关。可选的
+  `since` 记录进入当前阶段的服务版本，纯元数据。
+- `FeatureGate<S>: FromStr + Default`：`"A=true".parse::<FeatureGate<S>>()` 从默认值出发解析一层；
+  `FeatureGate::<S>::DEFAULT`。
+- `FeatureGate::with_overrides(self, raw)`：按值叠加一层，失败时原 gate 不变；多来源（配置文件、
+  环境变量、命令行）逐层应用。clap 的 `env = "…"` 与命令行参数都走 `FromStr`，不需要
+  `value_parser`。
+- `FeatureGate::is_enabled(S)`、`is_enabled_named(&str) -> Option<bool>`、`any_enabled(Mask<S>)`、
+  `all_enabled(Mask<S>)`、`known_features() -> impl Iterator<Item = (S, bool)>`；`Mask<S>` 的
+  `NONE` / `of(S)` / `|`。
+- 位集宽度随 Feature 数自适应：≤ 64 个为 `u64`，更多为 `[u64; N]`；上限 256。
+- `Stage`、`Error`（含各变体）标记为 `#[non_exhaustive]`。
+- 违规由 derive 在出错的 token上报带 span 的诊断：缺少 `#[stage]`、`GA` 声明 `default`、
+  `Deprecated` 缺 `default`、未知阶段或 key、超过 256 个变体、带字段的变体、泛型 enum。
+- 公开 API 基线（`public-api.txt`）与 `cargo-semver-checks` 门禁进 CI。
+
+### Removed
+
+- `feature_set!` 宏，以及它生成的每个 Feature 的零大小类型、`Feature` / `FeatureOf<S>` trait、
+  `<Set>Ext` 访问器 trait（`gate.lease_checkpoint()` 这类方法）、`Meta` / `FeatureInfo` 公开类型。
+- `FeatureGateBuilder`（`new` / `try_parse` / `build`）；`FeatureGate::parse` 作为 clap
+  `value_parser` 的用法。
+- `FeatureGate::bits()` / `from_bits()`、`Mask::ALL`、`Mask::bits()`：改为隐藏项或移除。
+- `is_enabled` / `any_enabled` / `all_enabled` 不再是 `const fn`；`const` 上下文只剩 `DEFAULT`。
+- 对 `paste` 的依赖（RUSTSEC-2024-0436，已停止维护）。
+
 ### Changed
 
-- 声明方式改为 `#[derive(FeatureSet)]` 到无字段 enum 上，每个变体带 `#[stage(Alpha | Beta | GA |
-  Deprecated)]`。`feature_set!` 宏、每个 Feature 的 ZST、`Feature` / `FeatureOf`、`<Set>Ext`
-  访问器、`Meta` / `FeatureInfo` 全部移除。查询用 `gate.is_enabled(Set::X)`，`known_features()`
-  产出 `(Set, bool)`；元数据是 enum 上的方法：`ALL`、`name`、`stage`、`since`、`enabled_by_default`。
-- 位集宽度随 Feature 数自适应：≤ 64 个为 `u64`，更多为 `[u64; N]`；上限从 64 提到 256（名字索引
-  每 Feature 4 个 `u16` 槽，表大小随 set 自适应）。70 个 Feature 的 `is_enabled` 与 64 个同为 0.48 ns。
-- 解析入口：`FeatureGate<S>: FromStr`（从默认值出发解析一层）与 `with_overrides(self, raw)`
-  （按值叠加一层，失败时原 gate 不变）。`FeatureGateBuilder` 移除；clap 不再需要 `value_parser`。
-- 公开面收敛：`bits` / `from_bits` / `Mask::bits` 改为隐藏项，`Mask::ALL` 移除；`const` 上下文只剩
-  `FeatureGate::DEFAULT`（查询经过内部的 `Bits` trait，stable 上 const fn 不能调 trait 方法）。
-- 阶段决定默认值与锁定：`#[stage(Stage)]` 就够了——`Alpha` 默认关、`Beta` 默认开、`GA` 恒为开启
-  且锁定（不能声明 `default`）；`Deprecated` 自动锁定，`default` 必须声明。与 etcd / Kubernetes 一致。
-  `Alpha` / `Beta` 需要偏离默认时再写 `default = …`；没有单独的 `lock` 开关。
-- 可选的 `since = "1.2.0"`（`#[stage(Beta, since = "1.2.0")]`）：记录 Feature 进入当前阶段的服务版本，
-  由 `Feature::since()` 读出。纯元数据，不影响解析与查询。
-- 违规由 derive 在出错的 token 上以带 span 的诊断报出（缺少 `#[stage]`、`GA` 声明 `default`、
-  `Deprecated` 缺 `default`、未知阶段或 key、超过 256 个变体、带字段的变体、泛型 enum），不再是
-  `E0080` const panic。
-- `Stage`、`Error`（含各变体）标记为 `#[non_exhaustive]`：下游 `match` 需要通配分支，以后加变体
-  或字段都不是破坏性变更。
-- 依赖：去掉 `paste`（RUSTSEC-2024-0436 例外随之删除），编译期依赖 syn / quote / proc-macro2，
-  放在独立的 `feature-gates-derive` crate；运行时仍零依赖。发布时先发 derive，再发本 crate。
+- 查询绑定到 enum 变体：`gate.is_enabled(Set::X)`；`known_features()` 产出 `(Set, bool)`。
+- 违规从 `E0080` const panic 改为带 span 的 derive 诊断。
+- 编译期依赖 syn / quote / proc-macro2，放在独立的 `feature-gates-derive` crate（发布顺序：
+  先 derive，再本 crate，版本号同步）；运行时仍零依赖。
 - 仓库改为 `crates/` 布局的 Cargo workspace。
+- 基准（相对 0.1.0）：`is_enabled` 常量 0.48 ns、`any_enabled` 0.73 ns 持平；`try_parse` 64 对
+  1.17 → 1.12 µs；`is_enabled_named` 4.9 → 3.9 ns；70 个 Feature 的查询与 64 个相同。
 
 ## [0.1.0] — 2027-01-01
 
@@ -60,5 +82,6 @@
   库本身不依赖 clap；`examples/with_clap.rs` 演示两种用法。
 - `benches/gate.rs`（criterion）与 `tests/zero_alloc.rs`（成功路径零堆分配门禁）。
 
-[Unreleased]: https://github.com/crochee/feature-gates/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/crochee/feature-gates/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/crochee/feature-gates/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/crochee/feature-gates/releases/tag/v0.1.0

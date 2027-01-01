@@ -134,7 +134,7 @@ assert!(!gate.is_enabled(AppFeatures::LeaseCheckpoint));
 
 ```toml
 [dependencies]
-feature-gates = "0.1"
+feature-gates = "0.2"
 clap = { version = "4.6", features = ["derive", "env"] }
 ```
 

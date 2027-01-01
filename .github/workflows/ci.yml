@@ -107,6 +107,31 @@ jobs:
           tool: cargo-public-api@0.53.0
       - run: cargo +nightly public-api -p feature-gates --all-features --simplified | diff -u public-api.txt - && echo "public-api unchanged"
 
+  semver:
+    # 公开 API 的 SemVer 门禁：与最近的稳定 tag 对比，minor / patch 不允许破坏性变更。
+    # cargo-semver-checks 固定版本（基线格式随版本变）；tag 不存在时（首次发布前）跳过对比。
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2
+        with:
+          tool: cargo-semver-checks@0.52.0
+      # 只对比已发布的最新 tag；当前 HEAD 就是最新 tag 时没有可比对象，跳过。
+      - run: |
+          tag=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
+          if [ -z "$tag" ] || [ "$(git rev-parse "$tag")" = "$(git rev-parse HEAD)" ]; then
+            echo "semver: nothing to compare against (tag=$tag), skipping"
+            exit 0
+          fi
+          echo "semver: comparing against $tag"
+          cargo semver-checks -p feature-gates --baseline-rev "$tag"
+
   supply-chain:
     runs-on: ubuntu-latest
     steps:
