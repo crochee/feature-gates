@@ -15,12 +15,6 @@ exclude = ["AGENTS.md", "deny.toml", ".github/"]
 [dependencies]
 paste = "1.0.15"
 
-[features]
-default = []
-# 库本身不引用 `clap::`：`feature_gates_parser` 只返回 `fn(&str) -> Result<_, String>`，
-# 由下游自己的 clap 通过 `value_parser` 接受。启用方需自行依赖 clap。
-clap = []
-
 [dev-dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
 criterion = "0.8.2"
@@ -32,4 +26,3 @@ harness = false
 [[example]]
 name = "with_clap"
 path = "examples/with_clap.rs"
-required-features = ["clap"]

@@ -1,33 +1,16 @@
-//! etcd / Kubernetes 风格的 Feature Gate 库。
+//! etcd / Kubernetes 风格的 Feature Gate 库：用 [`feature_set!`] 声明 0–64 个 Feature，
+//! 得到一个与 `u64` 同布局的 [`FeatureGate`]，所有查询都编译成单次位测试。
 //!
-//! # clap 集成
+//! # 查询（热路径）
 //!
-//! 启用 `clap` feature 后，可以用 `feature_gates_parser` 作为
-//! `clap` 的 `value_parser`，让参数解析阶段就完成全部校验，结果
-//! 直接是 `Option<FeatureGate<S>>`：
+//! 宏生成的访问器与 [`FeatureGate::is_enabled`] 一样，都是对存储位的一次测试；
+//! 批量查询用 [`Mask`]，按名查询走编译期哈希索引。
 //!
-//! ```ignore
-//! use clap::Parser;
-//! use feature_gates::{feature_set, feature_gates_parser, FeatureGate};
+//! # 解析
 //!
-//! feature_set! {
-//!     pub struct AppFeatures;
-//!     CompactHashCheck => (Alpha, false),
-//!     LeaseCheckpoint => (Beta, true),
-//! }
-//!
-//! #[derive(Parser)]
-//! struct Args {
-//!     #[arg(long, value_parser = feature_gates_parser::<AppFeatures>())]
-//!     feature_gates: Option<FeatureGate<AppFeatures>>,
-//! }
-//!
-//! let args = Args::parse();
-//! let gate = args.feature_gates.unwrap_or_default();
-//! assert!(!gate.compact_hash_check());
-//! ```
-//!
-//! 不想引入 clap 依赖时，用 [`FeatureGateBuilder::parse_opt`] 也能达到同等简洁度。
+//! [`FeatureGateBuilder::try_parse`] 是唯一的解析原语，可反复叠加；
+//! [`FeatureGate::parse`] 是它的单次便捷入口，也可直接作为 clap 的 `value_parser`
+//! （库本身不依赖 clap）。
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -669,10 +652,34 @@ impl<S: FeatureSet> FeatureGate<S> {
         _marker: PhantomData,
     };
 
-    /// 从字符串解析并构建（`&str` 版本）
+    /// 从字符串解析并构建；也是 clap `value_parser` 的直接入口——clap 接受任何
+    /// `fn(&str) -> Result<T, E>`（`E: Into<Box<dyn Error>>`），校验在参数解析阶段完成，
+    /// 失败时用 [`Error`] 的 `Display` 报错。
     ///
-    /// ```ignore
-    /// let gate = FeatureGate::<AppFeatures>::parse("CompactHashCheck=true")?;
+    /// ```
+    /// use clap::Parser;
+    /// use feature_gates::{FeatureGate, feature_set};
+    ///
+    /// feature_set! {
+    ///     pub struct AppFeatures;
+    ///     CompactHashCheck => (Alpha, false),
+    ///     LeaseCheckpoint => (Beta, true),
+    /// }
+    ///
+    /// #[derive(Parser, Debug)]
+    /// struct Args {
+    ///     #[arg(long, value_parser = FeatureGate::<AppFeatures>::parse)]
+    ///     feature_gates: Option<FeatureGate<AppFeatures>>,
+    /// }
+    ///
+    /// let args = Args::parse_from(["app", "--feature-gates=CompactHashCheck=true"]);
+    /// let gate = args.feature_gates.unwrap_or_default();
+    /// assert!(gate.compact_hash_check());
+    /// assert!(gate.lease_checkpoint()); // 默认开启，未被覆盖
+    ///
+    /// // 未知 Feature：clap 用 `Error::Display` 报错并列出已知项
+    /// let err = Args::try_parse_from(["app", "--feature-gates=Nope=true"]).unwrap_err();
+    /// assert!(err.to_string().contains("未知的 feature: Nope"));
     /// ```
     ///
     /// # Errors
@@ -762,42 +769,7 @@ impl<S: FeatureSet> fmt::Debug for FeatureGate<S> {
     }
 }
 
-// ==================== clap 集成 ====================
-
-/// clap `value_parser` 工厂。
-///
-/// 返回一个函数指针，可直接用于 `#[arg(value_parser = ...)]`。它在 clap
-/// 参数解析阶段就完成全部校验（格式、Feature 名、`LockToDefault`），
-/// 失败时 clap 报告错误并退出，无需业务代码额外检查。
-///
-/// # 用法
-///
-/// ```ignore
-/// #[derive(clap::Parser)]
-/// struct Args {
-///     #[arg(long, value_parser = feature_gates_parser::<AppFeatures>())]
-///     feature_gates: Option<FeatureGate<AppFeatures>>,
-/// }
-///
-/// let args = Args::parse();
-/// let gate = args.feature_gates.unwrap_or_default();
-/// ```
-///
-/// # 错误信息
-///
-/// clap 会把 `Error::Display` 的输出作为错误消息的一部分：
-///
-/// ```text
-/// error: invalid value 'Nope=true' for '--feature-gates <FEATURE_GATES>':
-///        未知的 feature: Nope。已知: CompactHashCheck, LeaseCheckpoint, ...
-/// ```
-#[cfg(feature = "clap")]
-pub fn feature_gates_parser<S: FeatureSet>() -> fn(&str) -> Result<FeatureGate<S>, String> {
-    fn parse<S: FeatureSet>(raw: &str) -> Result<FeatureGate<S>, String> {
-        FeatureGate::<S>::parse(raw).map_err(|e| e.to_string())
-    }
-    parse::<S>
-}
+// ==================== 解析辅助 ====================
 
 /// `str::trim` 的 ASCII 快路径。Feature 名与值在 ASCII 范围内时与 `str::trim` 语义完全相同
 /// （二者都只裁剪 `空格 \t \n \r \f`），但 `trim_ascii` 是 SWAR 实现、不经过 `Chars`；
@@ -1578,30 +1550,17 @@ mod tests {
         assert!(gate.b());
     }
 
-    #[cfg(feature = "clap")]
     #[test]
-    fn clap_parser_ok() {
-        let parser = feature_gates_parser::<TestFeatures>();
-        let gate = parser("A=true,B=false").unwrap();
-        assert!(gate.a());
-        assert!(!gate.b());
-    }
+    fn error_display_lists_known_and_lock() {
+        let err = FeatureGate::<TestFeatures>::parse("Nope=true").unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("未知的 feature: Nope"));
+        assert!(msg.contains("TxnModeWriteWithSharedBuffer"));
 
-    #[cfg(feature = "clap")]
-    #[test]
-    fn clap_parser_err_unknown() {
-        let parser = feature_gates_parser::<TestFeatures>();
-        let err = parser("Nope=true").unwrap_err();
-        assert!(err.contains("Nope"));
-        assert!(err.contains("A"));
-    }
+        let err = FeatureGate::<TestFeatures>::parse("C=false").unwrap_err();
+        assert!(err.to_string().contains("已锁定为默认值 true"));
 
-    #[cfg(feature = "clap")]
-    #[test]
-    fn clap_parser_err_locked() {
-        let parser = feature_gates_parser::<TestFeatures>();
-        let err = parser("C=false").unwrap_err();
-        assert!(err.contains("C"));
-        assert!(err.contains("锁定"));
+        let err = FeatureGate::<TestFeatures>::parse("A=1").unwrap_err();
+        assert_eq!(err.to_string(), "格式错误: A=1（值必须是 true 或 false）");
     }
 }

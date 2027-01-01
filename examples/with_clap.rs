@@ -1,5 +1,5 @@
 use clap::Parser;
-use feature_gates::{Feature, FeatureGate, Mask, feature_gates_parser, feature_set};
+use feature_gates::{FeatureGate, Mask, feature_set};
 
 feature_set! {
     pub struct AppFeatures;
@@ -14,13 +14,14 @@ feature_set! {
 
 // ───────────── 方式 A（推荐）：clap value_parser 一步到位 ─────────────
 //
-// clap 在解析参数时就完成全部校验，args.feature_gates 直接是 FeatureGate。
+// `FeatureGate::<S>::parse` 本身就是 `fn(&str) -> Result<_, Error>`，clap 直接接受；
+// 校验在参数解析阶段完成，args.feature_gates 直接是 FeatureGate，错误走 clap 标准格式。
 #[derive(Parser)]
 struct ArgsA {
     /// 切换到方式 B（仅用于演示，解析结果被忽略）
     #[arg(long = "use-b")]
     _use_b: bool,
-    #[arg(long, value_parser = feature_gates_parser::<AppFeatures>())]
+    #[arg(long, value_parser = FeatureGate::<AppFeatures>::parse)]
     feature_gates: Option<FeatureGate<AppFeatures>>,
 }
 
