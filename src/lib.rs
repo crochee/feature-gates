@@ -112,18 +112,13 @@ pub struct Meta {
     pub lock_to_default: bool,
 }
 
-/// [`FeatureGate::known_features`] 的迭代项：元数据 + 当前生效值。
+/// [`FeatureGate::known_features`] 的迭代项：一行 [`Meta`] 加上它的当前生效值
+/// （锁定项恒为默认值）。新增元数据字段只落在 [`Meta`] 一处。
 #[derive(Debug, Clone, Copy)]
 pub struct FeatureInfo {
-    /// Feature 名。
-    pub name: &'static str,
-    /// 默认值。
-    pub default: bool,
-    /// 生命周期阶段。
-    pub stage: Stage,
-    /// 是否锁定为默认值。
-    pub lock_to_default: bool,
-    /// 当前生效值（锁定项恒为 [`FeatureInfo::default`]）。
+    /// 该 Feature 的静态元数据：名字、位、默认值、阶段、是否锁定。
+    pub meta: &'static Meta,
+    /// 当前生效值。
     pub current: bool,
 }
 
@@ -619,14 +614,11 @@ impl<S: FeatureSet> FeatureGate<S> {
         (self.bits & mask.bits) == mask.bits
     }
 
-    /// 遍历全部 Feature 的元数据与当前生效值（锁定项恒为默认值）。
+    /// 遍历全部 Feature 的 [`Meta`] 与当前生效值（锁定项恒为默认值）。
     pub fn known_features(&self) -> impl Iterator<Item = FeatureInfo> + '_ {
-        S::META.iter().map(move |m| FeatureInfo {
-            name: m.name,
-            default: m.default,
-            stage: m.stage,
-            lock_to_default: m.lock_to_default,
-            current: (self.bits & m.mask) != 0,
+        S::META.iter().map(move |meta| FeatureInfo {
+            meta,
+            current: (self.bits & meta.mask) != 0,
         })
     }
 }
@@ -647,7 +639,9 @@ impl<S: FeatureSet> fmt::Debug for FeatureGate<S> {
                 f.write_str(", ")?;
             }
             first = false;
-            write!(f, "{}: {}", info.name, info.current)?;
+            f.write_str(info.meta.name)?;
+            f.write_str(": ")?;
+            f.write_str(if info.current { "true" } else { "false" })?;
         }
         f.write_str(" }")
     }
@@ -1324,10 +1318,7 @@ mod tests {
                 .wrapping_add(1_442_695_040_888_963_407);
             let gate = FeatureGate::<TestFeatures>::from_bits(seed);
             for info in gate.known_features() {
-                let m = TestFeatures::META
-                    .iter()
-                    .find(|m| m.name == info.name)
-                    .unwrap();
+                let m = info.meta;
                 let name = m.name;
                 assert_eq!(gate.is_enabled_named(name), Some(info.current), "{name}");
                 let single = Mask::<TestFeatures> {
