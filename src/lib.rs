@@ -205,6 +205,42 @@ pub const fn __check_feature_names(names: &[&str], reserved: &[&str]) -> bool {
     true
 }
 
+/// `name` 在 `meta` 中的下标；不存在即编译失败（宏生成的 `META` 必然包含它）。
+#[doc(hidden)]
+pub const fn __meta_index(meta: &[Meta], name: &str) -> usize {
+    let mut i = 0;
+    while i < meta.len() {
+        if __str_eq(meta[i].name, name) {
+            return i;
+        }
+        i += 1;
+    }
+    panic!("feature_set!: internal error, Feature 不在自己的 META 里")
+}
+
+/// 从 `meta` 中按名取位掩码（宏展开用，const 上下文）。
+#[doc(hidden)]
+pub const fn __mask_of(meta: &[Meta], name: &str) -> u64 {
+    meta[__meta_index(meta, name)].mask
+}
+
+/// 从 `meta` 中按名取默认值（宏展开用，const 上下文）。
+#[doc(hidden)]
+pub const fn __default_of(meta: &[Meta], name: &str) -> bool {
+    meta[__meta_index(meta, name)].default
+}
+
+/// 从 `meta` 中按名取生命周期阶段（宏展开用，const 上下文）。
+#[doc(hidden)]
+pub const fn __stage_of(meta: &[Meta], name: &str) -> Stage {
+    meta[__meta_index(meta, name)].stage
+}
+
+/// 从 `meta` 中按名取锁定标记（宏展开用，const 上下文）。
+#[doc(hidden)]
+pub const fn __locked_of(meta: &[Meta], name: &str) -> bool {
+    meta[__meta_index(meta, name)].lock_to_default
+}
 /// 由元数据汇总默认 bitset（`default == true` 的位）。
 pub const fn compute_default_bits(meta: &[Meta]) -> u64 {
     let mut bits = 0u64;
@@ -777,12 +813,17 @@ macro_rules! feature_set {
                 #[derive(Debug, Clone, Copy, Default)]
                 pub struct $name;
 
+                // 每个事实只写一次：全部按名从 `META` 派生，不可能与表格漂移。
                 impl $crate::Feature for $name {
-                    const MASK: u64 = 1u64 << ([<__Idx_ $set_name>]::$name as u64);
                     const NAME: &'static str = stringify!($name);
-                    const DEFAULT: bool = $default;
-                    const STAGE: $crate::Stage = $crate::Stage::$stage;
-                    $(const LOCK_TO_DEFAULT: bool = $lock;)?
+                    const MASK: u64 = $crate::__mask_of(
+                        <$set_name as $crate::FeatureSet>::META, Self::NAME);
+                    const DEFAULT: bool = $crate::__default_of(
+                        <$set_name as $crate::FeatureSet>::META, Self::NAME);
+                    const STAGE: $crate::Stage = $crate::__stage_of(
+                        <$set_name as $crate::FeatureSet>::META, Self::NAME);
+                    const LOCK_TO_DEFAULT: bool = $crate::__locked_of(
+                        <$set_name as $crate::FeatureSet>::META, Self::NAME);
                 }
             )*
 
@@ -965,6 +1006,56 @@ mod tests {
         }
     }
 
+    #[test]
+    fn feature_consts_derive_from_meta() {
+        type Row = (&'static str, u64, bool, Stage, bool);
+        let rows: &[Row] = &[
+            (A::NAME, A::MASK, A::DEFAULT, A::STAGE, A::LOCK_TO_DEFAULT),
+            (B::NAME, B::MASK, B::DEFAULT, B::STAGE, B::LOCK_TO_DEFAULT),
+            (C::NAME, C::MASK, C::DEFAULT, C::STAGE, C::LOCK_TO_DEFAULT),
+            (D::NAME, D::MASK, D::DEFAULT, D::STAGE, D::LOCK_TO_DEFAULT),
+            (
+                TxnModeWriteWithSharedBuffer::NAME,
+                TxnModeWriteWithSharedBuffer::MASK,
+                TxnModeWriteWithSharedBuffer::DEFAULT,
+                TxnModeWriteWithSharedBuffer::STAGE,
+                TxnModeWriteWithSharedBuffer::LOCK_TO_DEFAULT,
+            ),
+        ];
+        assert_eq!(rows.len(), TestFeatures::META.len());
+        for (name, mask, default, stage, locked) in rows {
+            let meta = TestFeatures::META
+                .iter()
+                .find(|m| m.name == *name)
+                .unwrap_or_else(|| panic!("{name} 不在 META 里"));
+            assert_eq!(meta.mask, *mask, "{name}");
+            assert_eq!(meta.default, *default, "{name}");
+            assert_eq!(meta.stage, *stage, "{name}");
+            assert_eq!(meta.lock_to_default, *locked, "{name}");
+        }
+        // 声明顺序即位序号。
+        for (i, meta) in TestFeatures::META.iter().enumerate() {
+            assert_eq!(meta.mask, 1u64 << i, "{}", meta.name);
+        }
+    }
+
+    #[test]
+    fn meta_index_is_by_name() {
+        assert_eq!(__meta_index(TestFeatures::META, "B"), 1);
+        assert_eq!(
+            __meta_index(
+                &[Meta {
+                    name: "x",
+                    mask: 1,
+                    default: false,
+                    stage: Stage::GA,
+                    lock_to_default: false
+                }],
+                "x"
+            ),
+            0
+        );
+    }
     #[test]
     fn layout_is_u64() {
         assert_eq!(std::mem::size_of::<FeatureGate<TestFeatures>>(), 8);
