@@ -6,22 +6,28 @@
 
 ## [Unreleased]
 
-### Added
-
-- 可选的 `#[since = "1.2.0"]`：写在 Feature 上（doc 注释之后），记录它进入当前阶段的服务版本，
-  进 `Meta::since` 与 `Feature::SINCE`。纯元数据，不影响解析与查询。
-
 ### Changed
 
-- 阶段决定默认值与锁定：`Name => (Stage)` 就够了——`Alpha` 默认关、`Beta` 默认开、`GA` 恒为开启
-  且锁定（写 `false` 是编译错误）；`Deprecated` 自动锁定，默认值必须声明。与 etcd / Kubernetes 一致。
-  `Alpha` / `Beta` 需要偏离默认时再写 `(Stage, default)`；`feature_set!` 不再接受 `lock = …`，
-  写它是编译错误。
-- `Stage`、`Meta`、`Error`（含各变体）、`FeatureInfo` 标记为 `#[non_exhaustive]`：下游 `match` 需要
-  通配分支，`Meta` / `Error` 只能由本 crate 产生（宏经隐藏的 `__meta` 构造 `Meta`）——以后加变体
+- 声明方式改为 `#[derive(FeatureSet)]` 到无字段 enum 上，每个变体带 `#[stage(Alpha | Beta | GA |
+  Deprecated)]`。`feature_set!` 宏、每个 Feature 的 ZST、`Feature` / `FeatureOf`、`<Set>Ext`
+  访问器、`Meta` / `FeatureInfo` 全部移除。查询用 `gate.is_enabled(Set::X)`，`known_features()`
+  产出 `(Set, bool)`；元数据是 enum 上的方法：`ALL`、`name`、`stage`、`since`、`default`，
+  以及 `Set::builder()`。
+- 阶段决定默认值与锁定：`#[stage(Stage)]` 就够了——`Alpha` 默认关、`Beta` 默认开、`GA` 恒为开启
+  且锁定（不能声明 `default`）；`Deprecated` 自动锁定，`default` 必须声明。与 etcd / Kubernetes 一致。
+  `Alpha` / `Beta` 需要偏离默认时再写 `default = …`；没有单独的 `lock` 开关。
+- 可选的 `since = "1.2.0"`（`#[stage(Beta, since = "1.2.0")]`）：记录 Feature 进入当前阶段的服务版本，
+  由 `Feature::since()` 读出。纯元数据，不影响解析与查询。
+- 违规由 derive 在出错的 token 上以带 span 的诊断报出（缺少 `#[stage]`、`GA` 声明 `default`、
+  `Deprecated` 缺 `default`、未知阶段或 key、超过 64 个变体、带字段的变体、泛型 enum），不再是
+  `E0080` const panic。
+- `is_enabled` 不再是 `const fn`（泛型里不能调 trait 方法）；`const` 上下文仍可用 `DEFAULT`、
+  `from_bits`、`bits` 与 `Mask` 运算。`FeatureGateBuilder::new` 公开。
+- `Stage`、`Error`（含各变体）标记为 `#[non_exhaustive]`：下游 `match` 需要通配分支，以后加变体
   或字段都不是破坏性变更。
-- `feature_gates::paste` 改为 `#[doc(hidden)]`：它只为宏展开存在，不属于公开 API。
-- `feature_set!` 的 Feature 只接受 doc 注释与 `#[since]`，不再透传其他属性。
+- 依赖：去掉 `paste`（RUSTSEC-2024-0436 例外随之删除），编译期依赖 syn / quote / proc-macro2，
+  放在独立的 `feature-gates-derive` crate；运行时仍零依赖。发布时先发 derive，再发本 crate。
+- 仓库改为 `crates/` 布局的 Cargo workspace。
 
 ## [0.1.0] — 2027-01-01
 

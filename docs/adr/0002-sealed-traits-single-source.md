@@ -23,3 +23,9 @@
 - 新增一种 Feature 事实只需改 `Meta` 与构造它的 `__meta`；宏自动派生。`Meta` 是
   `#[non_exhaustive]` 的，加字段不是破坏性变更。
 - `Feature::NAME` / `STAGE` 保留（同样派生），不额外增加事实副本。
+
+## 修订（ADR 0005 之后）
+
+声明方式从 `feature_set!` 改为 `#[derive(FeatureSet)]` 到 enum 上：`Feature` trait 与每个 Feature 的
+ZST 移除，密封与「META 是唯一事实来源」不变——derive 是唯一实现者，`META` 与 enum 上的
+`name` / `stage` / `since` / `default` 由同一份变体声明生成。

@@ -12,36 +12,152 @@ use std::fmt::Write as _;
 use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use feature_gates::{Mask, feature_set};
+use feature_gates::{FeatureSet, Mask};
 
-feature_set! {
-    pub struct Big;
-
-    F00 => (Alpha, false), F01 => (Beta, true), F02 => (Alpha, false), F03 => (Alpha, false),
-    F04 => (Alpha, false), F05 => (Beta, true), F06 => (Alpha, false), F07 => (Alpha, false),
-    F08 => (Alpha, false), F09 => (Beta, true), F10 => (Alpha, false), F11 => (Alpha, false),
-    F12 => (Alpha, false), F13 => (Beta, true), F14 => (Alpha, false), F15 => (Alpha, false),
-    F16 => (Alpha, false), F17 => (Beta, true), F18 => (Alpha, false), F19 => (Alpha, false),
-    F20 => (Alpha, false), F21 => (Beta, true), F22 => (Alpha, false), F23 => (Alpha, false),
-    F24 => (Alpha, false), F25 => (Beta, true), F26 => (Alpha, false), F27 => (Alpha, false),
-    F28 => (Alpha, false), F29 => (Beta, true), F30 => (Alpha, false), F31 => (Alpha, false),
-    F32 => (Alpha, false), F33 => (Beta, true), F34 => (Alpha, false), F35 => (Alpha, false),
-    F36 => (Alpha, false), F37 => (Beta, true), F38 => (Alpha, false), F39 => (Alpha, false),
-    F40 => (Alpha, false), F41 => (Beta, true), F42 => (Alpha, false), F43 => (Alpha, false),
-    F44 => (Alpha, false), F45 => (Beta, true), F46 => (Alpha, false), F47 => (Alpha, false),
-    F48 => (Alpha, false), F49 => (Beta, true), F50 => (Alpha, false), F51 => (Alpha, false),
-    F52 => (Alpha, false), F53 => (Beta, true), F54 => (Alpha, false), F55 => (Alpha, false),
-    F56 => (Alpha, false), F57 => (Beta, true), F58 => (Alpha, false), F59 => (Alpha, false),
-    F60 => (Alpha, false), F61 => (Beta, true), F62 => (Alpha, false), F63 => (Alpha, false),
+/// 64 个未锁定的 Feature：按名查询走哈希索引，`raw_pairs` 对每个都要改写位。
+#[derive(Clone, Copy, FeatureSet)]
+enum Big {
+    #[stage(Alpha)]
+    F00,
+    #[stage(Beta)]
+    F01,
+    #[stage(Alpha)]
+    F02,
+    #[stage(Beta)]
+    F03,
+    #[stage(Alpha)]
+    F04,
+    #[stage(Beta)]
+    F05,
+    #[stage(Alpha)]
+    F06,
+    #[stage(Beta)]
+    F07,
+    #[stage(Alpha)]
+    F08,
+    #[stage(Beta)]
+    F09,
+    #[stage(Alpha)]
+    F10,
+    #[stage(Beta)]
+    F11,
+    #[stage(Alpha)]
+    F12,
+    #[stage(Beta)]
+    F13,
+    #[stage(Alpha)]
+    F14,
+    #[stage(Beta)]
+    F15,
+    #[stage(Alpha)]
+    F16,
+    #[stage(Beta)]
+    F17,
+    #[stage(Alpha)]
+    F18,
+    #[stage(Beta)]
+    F19,
+    #[stage(Alpha)]
+    F20,
+    #[stage(Beta)]
+    F21,
+    #[stage(Alpha)]
+    F22,
+    #[stage(Beta)]
+    F23,
+    #[stage(Alpha)]
+    F24,
+    #[stage(Beta)]
+    F25,
+    #[stage(Alpha)]
+    F26,
+    #[stage(Beta)]
+    F27,
+    #[stage(Alpha)]
+    F28,
+    #[stage(Beta)]
+    F29,
+    #[stage(Alpha)]
+    F30,
+    #[stage(Beta)]
+    F31,
+    #[stage(Alpha)]
+    F32,
+    #[stage(Beta)]
+    F33,
+    #[stage(Alpha)]
+    F34,
+    #[stage(Beta)]
+    F35,
+    #[stage(Alpha)]
+    F36,
+    #[stage(Beta)]
+    F37,
+    #[stage(Alpha)]
+    F38,
+    #[stage(Beta)]
+    F39,
+    #[stage(Alpha)]
+    F40,
+    #[stage(Beta)]
+    F41,
+    #[stage(Alpha)]
+    F42,
+    #[stage(Beta)]
+    F43,
+    #[stage(Alpha)]
+    F44,
+    #[stage(Beta)]
+    F45,
+    #[stage(Alpha)]
+    F46,
+    #[stage(Beta)]
+    F47,
+    #[stage(Alpha)]
+    F48,
+    #[stage(Beta)]
+    F49,
+    #[stage(Alpha)]
+    F50,
+    #[stage(Beta)]
+    F51,
+    #[stage(Alpha)]
+    F52,
+    #[stage(Beta)]
+    F53,
+    #[stage(Alpha)]
+    F54,
+    #[stage(Beta)]
+    F55,
+    #[stage(Alpha)]
+    F56,
+    #[stage(Beta)]
+    F57,
+    #[stage(Alpha)]
+    F58,
+    #[stage(Beta)]
+    F59,
+    #[stage(Alpha)]
+    F60,
+    #[stage(Beta)]
+    F61,
+    #[stage(Alpha)]
+    F62,
+    #[stage(Beta)]
+    F63,
 }
 
-feature_set! {
-    pub struct Small;
-
-    Alpha => (Alpha, false),
-    Beta => (Beta, true),
-    GA => (GA),
-    Dep => (Deprecated, false),
+/// 4 个 Feature：`LINEAR_SCAN_MAX` 之下，按名查询走线性扫描。
+#[derive(Clone, Copy, FeatureSet)]
+enum Small {
+    #[stage(Alpha)]
+    Alpha,
+    #[stage(Beta)]
+    Beta,
+    #[stage(GA)]
+    GA,
+    #[stage(Deprecated, default = false)]
+    Dep,
 }
 
 /// 前 `n` 个 Feature 拼成的 `--feature-gates` 输入。
@@ -85,12 +201,14 @@ fn bench_query(c: &mut Criterion) {
     let mut builder = Big::builder();
     builder.try_parse(&raw_pairs(64)).expect("valid input");
     let gate = builder.build();
-    let mask = Mask::<Big>::of::<F00>() | Mask::of::<F01>() | Mask::of::<F62>();
+    let mask = Mask::<Big>::of(Big::F00) | Mask::of(Big::F01) | Mask::of(Big::F62);
 
     c.bench_function("query/is_enabled", |b| {
-        b.iter(|| black_box(gate.is_enabled::<F00>()));
+        b.iter(|| black_box(gate.is_enabled(black_box(Big::F00))));
     });
-    c.bench_function("query/accessor", |b| b.iter(|| black_box(gate.f63())));
+    c.bench_function("query/is_enabled_const", |b| {
+        b.iter(|| black_box(gate.is_enabled(Big::F00)));
+    });
     c.bench_function("query/any_enabled", |b| {
         b.iter(|| black_box(gate.any_enabled(black_box(mask))));
     });

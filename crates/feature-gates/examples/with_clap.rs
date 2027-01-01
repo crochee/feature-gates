@@ -1,15 +1,18 @@
 use clap::Parser;
-use feature_gates::{FeatureGate, Mask, feature_set};
+use feature_gates::{FeatureGate, FeatureSet, Mask};
 
-feature_set! {
-    pub struct AppFeatures;
-
+/// 应用级 Feature：每个变体带阶段，默认值与锁定由阶段决定。
+#[derive(Debug, Clone, Copy, FeatureSet)]
+pub enum AppFeatures {
     /// 是否开启 CompactHashCheck（Alpha 实验特性）
-    CompactHashCheck => (Alpha),
-    /// 是否启用租约检查点（Beta）
-    LeaseCheckpoint => (Beta),
+    #[stage(Alpha)]
+    CompactHashCheck,
+    /// 是否启用租约检查点（Beta，默认开启）
+    #[stage(Beta)]
+    LeaseCheckpoint,
     /// TxnModeWriteWithSharedBuffer（GA：恒为开启、自动锁定）
-    TxnModeWriteWithSharedBuffer => (GA),
+    #[stage(GA)]
+    TxnModeWriteWithSharedBuffer,
 }
 
 // ───────────── 方式 A（推荐）：clap value_parser 一步到位 ─────────────
@@ -48,7 +51,7 @@ fn main() {
         if let Some(raw) = args.feature_gates.as_deref()
             && let Err(e) = builder.try_parse(raw)
         {
-            eprintln!("Feature Gate 解析失败: {e}");
+            eprintln!("feature gate parse failed: {e}");
             std::process::exit(1);
         }
         builder.build()
@@ -60,19 +63,30 @@ fn main() {
     println!("{gate:?}");
     println!();
 
-    if gate.compact_hash_check() {
-        println!("→ 走 CompactHashCheck 实验路径");
+    if gate.is_enabled(AppFeatures::CompactHashCheck) {
+        println!("-> CompactHashCheck experimental path");
     } else {
-        println!("→ 走标准路径");
+        println!("-> standard path");
     }
 
-    if gate.lease_checkpoint() {
-        println!("→ 启用租约检查点");
+    if gate.is_enabled(AppFeatures::LeaseCheckpoint) {
+        println!("-> lease checkpoint enabled");
     }
 
     // 批量组合查询：掩码只能由本 set 的 Feature 组成
-    let mask = Mask::<AppFeatures>::of::<CompactHashCheck>() | Mask::of::<LeaseCheckpoint>();
+    let mask = Mask::of(AppFeatures::CompactHashCheck) | Mask::of(AppFeatures::LeaseCheckpoint);
     if gate.any_enabled(mask) {
-        println!("→ 至少一个分析特性开启");
+        println!("-> at least one experimental feature enabled");
+    }
+
+    // 元数据与遍历：阶段、版本、生效值
+    for (feature, on) in gate.known_features() {
+        let since = feature.since().unwrap_or("-");
+        println!(
+            "  {:<28} {:?} since {:<6} => {on}",
+            feature.name(),
+            feature.stage(),
+            since
+        );
     }
 }

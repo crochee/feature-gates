@@ -1,0 +1,20 @@
+[package]
+name = "feature-gates-derive"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "feature-gates 的 #[derive(FeatureSet)]：请通过 feature_gates::FeatureSet 使用，不要直接依赖本 crate"
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/feature-gates-derive"
+keywords = ["feature-gates", "feature-flag", "derive"]
+categories = ["config"]
+publish = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2.workspace = true
+quote.workspace = true
+syn.workspace = true

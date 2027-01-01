@@ -7,7 +7,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use feature_gates::{Mask, feature_set};
+use feature_gates::{FeatureSet, Mask};
 
 struct Counting;
 
@@ -36,17 +36,25 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static GLOBAL: Counting = Counting;
 
-feature_set! {
-    pub struct Bench;
-
-    A => (Alpha, false),
-    B => (Beta, true),
-    C => (Alpha, false),
-    D => (Alpha, false),
-    E => (Alpha, false),
-    F => (Beta, true),
-    G => (Alpha, false),
-    H => (Alpha, false),
+/// 合成 set：8 个未锁定的 Feature，输入串对每一个都要改写位。
+#[derive(Clone, Copy, FeatureSet)]
+enum Bench {
+    #[stage(Alpha)]
+    A,
+    #[stage(Beta)]
+    B,
+    #[stage(Alpha)]
+    C,
+    #[stage(Alpha)]
+    D,
+    #[stage(Alpha)]
+    E,
+    #[stage(Beta)]
+    F,
+    #[stage(Alpha)]
+    G,
+    #[stage(Alpha)]
+    H,
 }
 
 const RAW: &str = "A=true,B=false,C=true,D=false,E=true,F=false,G=true,H=false";
@@ -72,10 +80,10 @@ fn parse_and_query_hot_paths_do_not_allocate() {
         let gate = builder.build();
         let mut acc = 0usize;
         for _ in 0..ROUNDS {
-            acc += gate.a() as usize;
+            acc += gate.is_enabled(Bench::A) as usize;
             acc += gate.is_enabled_named("H").unwrap_or(false) as usize;
             acc += gate.known_features().count();
-            acc += gate.any_enabled(Mask::<Bench>::of::<B>()) as usize;
+            acc += gate.any_enabled(Mask::of(Bench::B)) as usize;
         }
         std::hint::black_box(acc);
         (err_allocs, ALLOCS.load(Ordering::Relaxed) - before)

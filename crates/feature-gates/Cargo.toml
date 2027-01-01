@@ -1,0 +1,24 @@
+[package]
+name = "feature-gates"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "etcd/k8s 风格 Feature Gate：derive 声明 + 编译期索引 + u64 bitset + clap 集成"
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/feature-gates"
+readme = "../../README.md"
+keywords = ["feature-gates", "feature-flag", "etcd", "kubernetes", "clap"]
+categories = ["config"]
+
+[dependencies]
+# 版本号与 derive 同步：发布时先发 feature-gates-derive，再发本 crate。
+feature-gates-derive = { version = "0.1.0", path = "../feature-gates-derive" }
+
+[dev-dependencies]
+clap.workspace = true
+criterion.workspace = true
+
+[[bench]]
+name = "gate"
+harness = false

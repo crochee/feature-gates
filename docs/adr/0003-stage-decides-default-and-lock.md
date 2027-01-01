@@ -38,3 +38,8 @@ feature gate is no longer in use. The feature has graduated to GA or been remove
 - 测试夹具里「锁定为 false」的 Feature 从 `(GA, false)` 改为 `(Deprecated, false)`；基准与零分配夹具里
   合成的 `GA` / `Deprecated` 改成 `Alpha`——它们会被自动锁定，而夹具的输入串要改写这些位。
   只改阶段标签，位布局不变，基线不受影响。
+
+## 修订（ADR 0005 之后）
+
+规则不变，校验从 `__resolve_default` / `__stage_locked` 的 const panic 改为 `#[derive(FeatureSet)]`
+里带 span 的诊断；写法从 `(Stage, default)` 改为 `#[stage(Stage, default = …)]`。

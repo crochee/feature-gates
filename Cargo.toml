@@ -1,24 +1,23 @@
-[package]
-name = "feature-gates"
-version = "0.1.0"
+# 虚拟 workspace：crates/feature-gates（库）与 crates/feature-gates-derive（proc-macro）。
+[workspace]
+resolver = "3"
+members = ["crates/feature-gates", "crates/feature-gates-derive"]
+
+[workspace.package]
 edition = "2024"
 rust-version = "1.101"
-description = "etcd/k8s 风格 Feature Gate：编译期索引 + u64 bitset + clap 集成"
 license = "MIT"
 repository = "https://github.com/crochee/feature-gates"
-documentation = "https://docs.rs/feature-gates"
-readme = "README.md"
-keywords = ["feature-gates", "feature-flag", "etcd", "kubernetes", "clap"]
-categories = ["config"]
-exclude = ["AGENTS.md", "GLOSSARY.md", "docs/", "deny.toml", "public-api.txt", ".github/"]
 
-[dependencies]
-paste = "1.0.15"
-
-[dev-dependencies]
+[workspace.dependencies]
+proc-macro2 = { version = "1.0", default-features = false }
+quote = { version = "1.0", default-features = false }
+syn = { version = "2.0", default-features = false, features = [
+    "derive",
+    "parsing",
+    "printing",
+    "clone-impls",
+    "proc-macro",
+] }
 clap = { version = "4.6.10", features = ["derive"] }
 criterion = "0.8.2"
-
-[[bench]]
-name = "gate"
-harness = false
