@@ -631,6 +631,133 @@ macro_rules! __lock_or_false {
 ///
 /// - Feature 数量 ≤ 64
 /// - Feature 名互不重复，且 snake_case 后不与 `FeatureGate` 固有方法名冲突
+///
+/// 这些保证由宏展开出的 `const` 断言拦下（`E0080`）。下面的 compile_fail doctest
+/// 就是它们的测试面：`cargo test --doc` 会逐条验证。
+///
+/// Feature 数量超过 64：
+///
+/// ```compile_fail,E0080
+/// use feature_gates::feature_set;
+/// feature_set! {
+///     pub struct TooMany;
+///     F00 => (Alpha, false), F01 => (Alpha, false), F02 => (Alpha, false),
+///     F03 => (Alpha, false), F04 => (Alpha, false), F05 => (Alpha, false),
+///     F06 => (Alpha, false), F07 => (Alpha, false), F08 => (Alpha, false),
+///     F09 => (Alpha, false), F10 => (Alpha, false), F11 => (Alpha, false),
+///     F12 => (Alpha, false), F13 => (Alpha, false), F14 => (Alpha, false),
+///     F15 => (Alpha, false), F16 => (Alpha, false), F17 => (Alpha, false),
+///     F18 => (Alpha, false), F19 => (Alpha, false), F20 => (Alpha, false),
+///     F21 => (Alpha, false), F22 => (Alpha, false), F23 => (Alpha, false),
+///     F24 => (Alpha, false), F25 => (Alpha, false), F26 => (Alpha, false),
+///     F27 => (Alpha, false), F28 => (Alpha, false), F29 => (Alpha, false),
+///     F30 => (Alpha, false), F31 => (Alpha, false), F32 => (Alpha, false),
+///     F33 => (Alpha, false), F34 => (Alpha, false), F35 => (Alpha, false),
+///     F36 => (Alpha, false), F37 => (Alpha, false), F38 => (Alpha, false),
+///     F39 => (Alpha, false), F40 => (Alpha, false), F41 => (Alpha, false),
+///     F42 => (Alpha, false), F43 => (Alpha, false), F44 => (Alpha, false),
+///     F45 => (Alpha, false), F46 => (Alpha, false), F47 => (Alpha, false),
+///     F48 => (Alpha, false), F49 => (Alpha, false), F50 => (Alpha, false),
+///     F51 => (Alpha, false), F52 => (Alpha, false), F53 => (Alpha, false),
+///     F54 => (Alpha, false), F55 => (Alpha, false), F56 => (Alpha, false),
+///     F57 => (Alpha, false), F58 => (Alpha, false), F59 => (Alpha, false),
+///     F60 => (Alpha, false), F61 => (Alpha, false), F62 => (Alpha, false),
+///     F63 => (Alpha, false), F64 => (Alpha, false),
+/// }
+/// ```
+///
+/// 两个 Feature 的 snake_case 访问器同名：
+///
+/// ```compile_fail
+/// use feature_gates::feature_set;
+/// feature_set! {
+///     pub struct Duplicated;
+///     FooBar => (Alpha, false),
+///     Foo_Bar => (Alpha, false),
+/// }
+/// ```
+///
+/// 访问器名与 [`FeatureGate`] 的固有方法冲突（每个保留名一条）：
+///
+/// ```compile_fail,E0080
+/// use feature_gates::feature_set;
+/// feature_set! { pub struct Clash; IsEnabled => (Alpha, false), }
+/// ```
+///
+/// ```compile_fail,E0080
+/// use feature_gates::feature_set;
+/// feature_set! { pub struct Clash; IsEnabledNamed => (Alpha, false), }
+/// ```
+///
+/// ```compile_fail,E0080
+/// use feature_gates::feature_set;
+/// feature_set! { pub struct Clash; KnownFeatures => (Alpha, false), }
+/// ```
+///
+/// ```compile_fail,E0080
+/// use feature_gates::feature_set;
+/// feature_set! { pub struct Clash; Clone => (Alpha, false), }
+/// ```
+///
+/// ```compile_fail,E0080
+/// use feature_gates::feature_set;
+/// feature_set! { pub struct Clash; CloneFrom => (Alpha, false), }
+/// ```
+///
+/// ```compile_fail,E0080
+/// use feature_gates::feature_set;
+/// feature_set! { pub struct Clash; Fmt => (Alpha, false), }
+/// ```
+///
+/// ```compile_fail,E0080
+/// use feature_gates::feature_set;
+/// feature_set! { pub struct Clash; Default => (Alpha, false), }
+/// ```
+///
+/// ```compile_fail,E0080
+/// use feature_gates::feature_set;
+/// feature_set! { pub struct Clash; FromBits => (Alpha, false), }
+/// ```
+///
+/// ```compile_fail,E0080
+/// use feature_gates::feature_set;
+/// feature_set! { pub struct Clash; Bits => (Alpha, false), }
+/// ```
+///
+/// ```compile_fail,E0080
+/// use feature_gates::feature_set;
+/// feature_set! { pub struct Clash; AnyEnabled => (Alpha, false), }
+/// ```
+///
+/// ```compile_fail,E0080
+/// use feature_gates::feature_set;
+/// feature_set! { pub struct Clash; AllEnabled => (Alpha, false), }
+/// ```
+///
+/// ```compile_fail,E0080
+/// use feature_gates::feature_set;
+/// feature_set! { pub struct Clash; FromBits => (Alpha, false), }
+/// ```
+///
+/// ```compile_fail,E0080
+/// use feature_gates::feature_set;
+/// feature_set! { pub struct Clash; Bits => (Alpha, false), }
+/// ```
+///
+/// ```compile_fail,E0080
+/// use feature_gates::feature_set;
+/// feature_set! { pub struct Clash; AnyEnabled => (Alpha, false), }
+/// ```
+///
+/// ```compile_fail,E0080
+/// use feature_gates::feature_set;
+/// feature_set! { pub struct Clash; AllEnabled => (Alpha, false), }
+/// ```
+///
+/// ```compile_fail,E0080
+/// use feature_gates::feature_set;
+/// feature_set! { pub struct Clash; Parse => (Alpha, false), }
+/// ```
 #[macro_export]
 macro_rules! feature_set {
     (
@@ -694,11 +821,15 @@ macro_rules! feature_set {
 
             const _: () = {
                 const NAMES: &[&str] = &[$(stringify!([<$name:snake>])),*];
+                // `FeatureGate` 的固有方法名与 derive 产生的 trait 方法名。
+                // 给 `FeatureGate` 加固有方法时必须同步这里；每个名字都有一条
+                // compile_fail doctest 在本宏的文档里。
+                // （`DEFAULT` 的 snake_case 是 `d_e_f_a_u_l_t`，`builder` 在 set 类型上，
+                //   二者都不与访问器冲突，所以不在清单里。）
                 const RESERVED: &[&str] = &[
                     "is_enabled", "is_enabled_named", "known_features",
-                    "clone", "clone_from", "fmt", "default", "builder",
-                    "from_bits", "bits", "any_enabled", "all_enabled",
-                    "DEFAULT", "parse",
+                    "clone", "clone_from", "fmt", "default",
+                    "from_bits", "bits", "any_enabled", "all_enabled", "parse",
                 ];
                 assert!(
                     $crate::__check_feature_names(NAMES, RESERVED),
@@ -743,6 +874,95 @@ mod tests {
         C => (GA, true, lock = true),
         D => (GA, false, lock = true),
         TxnModeWriteWithSharedBuffer => (Beta, true),
+    }
+
+    #[test]
+    fn str_eq_const_fn() {
+        assert!(__str_eq("", ""));
+        assert!(__str_eq("abc", "abc"));
+        assert!(!__str_eq("abc", "abd"));
+        assert!(!__str_eq("abc", "ab"));
+        assert!(!__str_eq("ab", "abc"));
+        assert!(!__str_eq("é", "e"));
+    }
+
+    #[test]
+    fn check_feature_names_rejects_reserved_and_duplicates() {
+        const RESERVED: &[&str] = &["bits", "parse"];
+        assert!(__check_feature_names(&[], RESERVED));
+        assert!(__check_feature_names(&["a", "b"], RESERVED));
+        assert!(!__check_feature_names(&["bits"], RESERVED));
+        assert!(!__check_feature_names(&["a", "parse"], RESERVED));
+        assert!(!__check_feature_names(&["a", "a"], RESERVED));
+        assert!(!__check_feature_names(&["a", "b", "a"], RESERVED));
+    }
+
+    #[test]
+    fn grammar_empty_input_is_noop() {
+        for raw in ["", " ", ",", ",,,", " , , "] {
+            let mut b = TestFeatures::builder();
+            b.try_parse(raw)
+                .unwrap_or_else(|e| panic!("{raw:?} 应当是 no-op，实际: {e}"));
+            let gate = b.build();
+            assert!(!gate.a(), "{raw:?}");
+            assert!(gate.b(), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn grammar_whitespace_and_last_write_wins() {
+        let mut b = TestFeatures::builder();
+        b.try_parse("  A = true , B=false , A=false  ").unwrap();
+        let gate = b.build();
+        assert!(!gate.a());
+        assert!(!gate.b());
+    }
+
+    #[test]
+    fn grammar_error_table() {
+        type Pred = fn(&Error) -> bool;
+        let cases: &[(&str, Pred)] = &[
+            (
+                "A",
+                |e| matches!(e, Error::InvalidFormat { raw, reason } if raw == "A" && *reason == "缺少 '='"),
+            ),
+            (
+                "  A  ",
+                |e| matches!(e, Error::InvalidFormat { raw, reason } if raw == "A" && *reason == "缺少 '='"),
+            ),
+            (
+                "=true",
+                |e| matches!(e, Error::InvalidFormat { raw, reason } if *reason == "缺少 feature 名"),
+            ),
+            (
+                "A=1",
+                |e| matches!(e, Error::InvalidFormat { reason, .. } if *reason == "值必须是 true 或 false"),
+            ),
+            (
+                "A=TRUE",
+                |e| matches!(e, Error::InvalidFormat { reason, .. } if *reason == "值必须是 true 或 false"),
+            ),
+            (
+                "A=true=1",
+                |e| matches!(e, Error::InvalidFormat { reason, .. } if *reason == "值必须是 true 或 false"),
+            ),
+            (
+                "Nope=true",
+                |e| matches!(e, Error::UnknownFeature { name, known } if name == "Nope" && known.len() == 5),
+            ),
+            ("C=false", |e| {
+                matches!(e, Error::LockedFeature { name, default, requested }
+                    if *name == "C" && *default && !*requested)
+            }),
+            ("D=true", |e| {
+                matches!(e, Error::LockedFeature { name, default, requested }
+                    if *name == "D" && !*default && *requested)
+            }),
+        ];
+        for (raw, pred) in cases {
+            let err = TestFeatures::builder().try_parse(raw).expect_err(raw);
+            assert!(pred(&err), "{raw:?} -> {err:?}");
+        }
     }
 
     #[test]
