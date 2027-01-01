@@ -460,11 +460,11 @@ impl<S: FeatureSet> FeatureGateBuilder<S> {
                 }
                 return Err(cold_invalid_format(pair.trim(), "缺少 '='"));
             };
-            let name_str = name_str.trim();
+            let name_str = trim(name_str);
             if name_str.is_empty() {
                 return Err(cold_invalid_format(pair.trim(), "缺少 feature 名"));
             }
-            let value = match val_str.trim() {
+            let value = match trim(val_str) {
                 "true" => true,
                 "false" => false,
                 _ => return Err(cold_invalid_format(pair.trim(), "值必须是 true 或 false")),
@@ -756,8 +756,7 @@ impl<S: FeatureSet> fmt::Debug for FeatureGate<S> {
             }
             first = false;
             f.write_str(info.meta.name)?;
-            f.write_str(": ")?;
-            f.write_str(if info.current { "true" } else { "false" })?;
+            f.write_str(if info.current { ": true" } else { ": false" })?;
         }
         f.write_str(" }")
     }
@@ -798,6 +797,18 @@ pub fn feature_gates_parser<S: FeatureSet>() -> fn(&str) -> Result<FeatureGate<S
         FeatureGate::<S>::parse(raw).map_err(|e| e.to_string())
     }
     parse::<S>
+}
+
+/// `str::trim` 的 ASCII 快路径。Feature 名与值在 ASCII 范围内时与 `str::trim` 语义完全相同
+/// （二者都只裁剪 `空格 \t \n \r \f`），但 `trim_ascii` 是 SWAR 实现、不经过 `Chars`；
+/// 非 ASCII 输入退回 Unicode 感知的 `trim`，行为不变。
+#[inline]
+fn trim(s: &str) -> &str {
+    if s.is_ascii() {
+        s.trim_ascii()
+    } else {
+        s.trim()
+    }
 }
 
 // ==================== 冷路径辅助 ====================
