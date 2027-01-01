@@ -52,8 +52,18 @@ pub enum Stage {
     Deprecated,
 }
 
+/// 密封标记：只有 [`feature_set!`] 能实现 [`Feature`] / [`FeatureSet`]，
+/// 因此宏展开出的每条不变量（数量、重名、常量与 `META` 一致）对全部实现成立。
+#[doc(hidden)]
+pub mod __sealed {
+    /// 密封 trait；下游不应也无法实现。
+    pub trait Sealed {}
+}
+
 /// 单个 Feature 的编译期元数据。由 [`feature_set!`] 为每个 Feature 生成零大小类型并实现。
-pub trait Feature {
+///
+/// 已密封：常量全部按名派生自所属 set 的 [`FeatureSet::META`]，不可能与它漂移。
+pub trait Feature: __sealed::Sealed {
     /// 该 Feature 在 bitset 中占据的位（`1 << 声明顺序`）。
     const MASK: u64;
     /// Feature 名，即 `--feature-gates` 中使用的标识符。
@@ -63,23 +73,23 @@ pub trait Feature {
     /// 生命周期阶段。
     const STAGE: Stage;
     /// 为 `true` 时锁定为 [`Feature::DEFAULT`]，任何试图覆盖它的解析都会失败。
-    const LOCK_TO_DEFAULT: bool = false;
+    const LOCK_TO_DEFAULT: bool;
 }
 
-/// Feature set trait。由 [`feature_set!`] 宏自动实现。
+/// Feature set trait。由 [`feature_set!`] 宏自动实现；已密封。
+///
+/// 实现者只需提供 [`FeatureSet::META`]；其余位掩码都从它派生。
 ///
 /// `'static` 约束保证 `FeatureGate<S>` 满足 clap 的 `'static` 要求。
-pub trait FeatureSet: 'static {
+pub trait FeatureSet: __sealed::Sealed + 'static {
     /// 全部 Feature 的元数据，下标即位序号。
     const META: &'static [Meta];
     /// 由各 [`Meta::default`] 汇总的默认 bitset。
-    const DEFAULT_BITS: u64;
-    /// 所有锁定 Feature 的位掩码。
-    const LOCKED_MASK: u64;
-    /// 锁定且默认开启的位；查询时无条件生效。
-    const LOCKED_ON_BITS: u64;
-    /// 未锁定 Feature 的位掩码；查询时取自当前 bits。
-    const UNLOCKED_MASK: u64;
+    const DEFAULT_BITS: u64 = compute_default_bits(Self::META);
+    /// 锁定且默认开启的位；[`FeatureGate::from_bits`] 归一化时无条件生效。
+    const LOCKED_ON_BITS: u64 = compute_locked_on_bits(Self::META);
+    /// 未锁定 Feature 的位掩码。
+    const UNLOCKED_MASK: u64 = compute_unlocked_mask(Self::META);
 }
 
 /// 单个 Feature 的静态元数据。
@@ -242,6 +252,7 @@ pub const fn __locked_of(meta: &[Meta], name: &str) -> bool {
     meta[__meta_index(meta, name)].lock_to_default
 }
 /// 由元数据汇总默认 bitset（`default == true` 的位）。
+#[doc(hidden)]
 pub const fn compute_default_bits(meta: &[Meta]) -> u64 {
     let mut bits = 0u64;
     let mut i = 0;
@@ -254,20 +265,8 @@ pub const fn compute_default_bits(meta: &[Meta]) -> u64 {
     bits
 }
 
-/// 由元数据汇总锁定 Feature 的位掩码。
-pub const fn compute_locked_mask(meta: &[Meta]) -> u64 {
-    let mut m = 0u64;
-    let mut i = 0;
-    while i < meta.len() {
-        if meta[i].lock_to_default {
-            m |= meta[i].mask;
-        }
-        i += 1;
-    }
-    m
-}
-
 /// 由元数据汇总「锁定且默认开启」的位。
+#[doc(hidden)]
 pub const fn compute_locked_on_bits(meta: &[Meta]) -> u64 {
     let mut b = 0u64;
     let mut i = 0;
@@ -281,6 +280,7 @@ pub const fn compute_locked_on_bits(meta: &[Meta]) -> u64 {
 }
 
 /// 由元数据汇总未锁定 Feature 的位掩码。
+#[doc(hidden)]
 pub const fn compute_unlocked_mask(meta: &[Meta]) -> u64 {
     let mut m = 0u64;
     let mut i = 0;
@@ -831,6 +831,11 @@ macro_rules! feature_set {
             #[derive(Debug, Clone, Copy)]
             pub struct $set_name;
 
+            impl $crate::__sealed::Sealed for $set_name {}
+            $(
+                impl $crate::__sealed::Sealed for $name {}
+            )*
+
             impl $set_name {
                 pub const META: &'static [$crate::Meta] = &[
                     $(
@@ -850,12 +855,9 @@ macro_rules! feature_set {
                 }
             }
 
+            // 位掩码全部由 trait 的默认 body 从 `META` 派生。
             impl $crate::FeatureSet for $set_name {
                 const META: &'static [$crate::Meta] = <Self>::META;
-                const DEFAULT_BITS: u64 = $crate::compute_default_bits(<Self>::META);
-                const LOCKED_MASK: u64 = $crate::compute_locked_mask(<Self>::META);
-                const LOCKED_ON_BITS: u64 = $crate::compute_locked_on_bits(<Self>::META);
-                const UNLOCKED_MASK: u64 = $crate::compute_unlocked_mask(<Self>::META);
             }
 
             const _: () = assert!($set_name::META.len() <= 64);
