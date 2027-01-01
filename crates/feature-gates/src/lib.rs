@@ -1,6 +1,6 @@
 // README 即 crate 文档：rustdoc 把它当作根页渲染，其中的 Rust 代码块都是 doctest，
 // 与 `cargo test --doc` 一起跑，文档不可能和接口漂移。
-#![doc = include_str!("../../../README.md")]
+#![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 

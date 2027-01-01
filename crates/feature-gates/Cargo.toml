@@ -7,7 +7,7 @@ description = "etcd/k8s 风格 Feature Gate：derive 声明 + 编译期索引 + 
 license.workspace = true
 repository.workspace = true
 documentation = "https://docs.rs/feature-gates"
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["feature-gates", "feature-flag", "etcd", "kubernetes", "clap"]
 categories = ["config"]
 
