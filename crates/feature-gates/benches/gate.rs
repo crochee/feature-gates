@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use feature_gates::{FeatureSet, Mask};
+use feature_gates::{FeatureGate, FeatureSet, Mask};
 
 /// 64 个未锁定的 Feature：按名查询走哈希索引，`raw_pairs` 对每个都要改写位。
 #[derive(Clone, Copy, FeatureSet)]
@@ -160,6 +160,22 @@ enum Small {
     Dep,
 }
 
+/// 70 个 Feature：位集跨到第二个 `u64` 字，`F69` 落在第二个字里。
+macro_rules! wide {
+    ($($f:ident),* $(,)?) => {
+        #[derive(Clone, Copy, FeatureSet)]
+        enum Wide {
+            $(#[stage(Alpha)] $f,)*
+        }
+    };
+}
+wide!(
+    F00, F01, F02, F03, F04, F05, F06, F07, F08, F09, F10, F11, F12, F13, F14, F15, F16, F17, F18,
+    F19, F20, F21, F22, F23, F24, F25, F26, F27, F28, F29, F30, F31, F32, F33, F34, F35, F36, F37,
+    F38, F39, F40, F41, F42, F43, F44, F45, F46, F47, F48, F49, F50, F51, F52, F53, F54, F55, F56,
+    F57, F58, F59, F60, F61, F62, F63, F64, F65, F66, F67, F68, F69,
+);
+
 /// 前 `n` 个 Feature 拼成的 `--feature-gates` 输入。
 fn raw_pairs(n: usize) -> String {
     let mut s = String::new();
@@ -179,29 +195,48 @@ fn bench_parse(c: &mut Criterion) {
         group.throughput(Throughput::Bytes(raw.len() as u64));
         group.bench_with_input(BenchmarkId::from_parameter(n), &raw, |b, raw| {
             b.iter(|| {
-                let mut builder = Big::builder();
-                builder.try_parse(black_box(raw)).expect("valid input");
-                black_box(builder.build())
+                black_box(
+                    FeatureGate::<Big>::DEFAULT
+                        .with_overrides(black_box(raw))
+                        .expect("valid input"),
+                )
             });
         });
     }
     group.finish();
+    let raw = raw_pairs(70);
+    c.bench_function("try_parse/wide_70", |b| {
+        b.iter(|| {
+            black_box(
+                FeatureGate::<Wide>::DEFAULT
+                    .with_overrides(black_box(&raw))
+                    .expect("valid input"),
+            )
+        });
+    });
 }
 
 fn bench_parse_error(c: &mut Criterion) {
     c.bench_function("try_parse/unknown_feature", |b| {
         b.iter(|| {
-            let mut builder = Big::builder();
-            black_box(builder.try_parse(black_box("Nope=true")).is_err())
+            black_box(
+                FeatureGate::<Big>::DEFAULT
+                    .with_overrides(black_box("Nope=true"))
+                    .is_err(),
+            )
         });
     });
 }
 
 fn bench_query(c: &mut Criterion) {
-    let mut builder = Big::builder();
-    builder.try_parse(&raw_pairs(64)).expect("valid input");
-    let gate = builder.build();
+    let gate = FeatureGate::<Big>::DEFAULT
+        .with_overrides(&raw_pairs(64))
+        .expect("valid input");
     let mask = Mask::<Big>::of(Big::F00) | Mask::of(Big::F01) | Mask::of(Big::F62);
+    let wide = FeatureGate::<Wide>::DEFAULT
+        .with_overrides(&raw_pairs(70))
+        .expect("valid input");
+    let wide_mask = Mask::<Wide>::of(Wide::F69) | Mask::of(Wide::F01);
 
     c.bench_function("query/is_enabled", |b| {
         b.iter(|| black_box(gate.is_enabled(black_box(Big::F00))));
@@ -228,8 +263,22 @@ fn bench_query(c: &mut Criterion) {
         b.iter(|| black_box(format!("{:?}", gate)));
     });
 
+    // 位集跨到第二个字：第二个字里的位与掩码。
+    c.bench_function("wide/is_enabled_const", |b| {
+        b.iter(|| black_box(wide.is_enabled(Wide::F69)));
+    });
+    c.bench_function("wide/is_enabled", |b| {
+        b.iter(|| black_box(wide.is_enabled(black_box(Wide::F69))));
+    });
+    c.bench_function("wide/any_enabled", |b| {
+        b.iter(|| black_box(wide.any_enabled(black_box(wide_mask))));
+    });
+    c.bench_function("wide/is_enabled_named/last", |b| {
+        b.iter(|| black_box(wide.is_enabled_named(black_box("F69"))));
+    });
+
     // 少量 Feature 的 set：按名查询走线性扫描（`LINEAR_SCAN_MAX` 之下）
-    let small = Small::builder().build();
+    let small = FeatureGate::<Small>::DEFAULT;
     c.bench_function("query/is_enabled_named_small/first", |b| {
         b.iter(|| black_box(small.is_enabled_named(black_box("Alpha"))));
     });

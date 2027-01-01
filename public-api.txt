@@ -57,14 +57,12 @@ impl core::panic::unwind_safe::UnwindSafe for feature_gates::Stage
 #[repr(transparent)] pub struct feature_gates::FeatureGate<S: feature_gates::FeatureSet>
 impl<S: feature_gates::FeatureSet> feature_gates::FeatureGate<S>
 pub const feature_gates::FeatureGate<S>::DEFAULT: Self
-pub const fn feature_gates::FeatureGate<S>::all_enabled(&self, feature_gates::Mask<S>) -> bool
-pub const fn feature_gates::FeatureGate<S>::any_enabled(&self, feature_gates::Mask<S>) -> bool
-pub const fn feature_gates::FeatureGate<S>::bits(&self) -> u64
-pub const fn feature_gates::FeatureGate<S>::from_bits(u64) -> Self
+pub fn feature_gates::FeatureGate<S>::all_enabled(&self, feature_gates::Mask<S>) -> bool
+pub fn feature_gates::FeatureGate<S>::any_enabled(&self, feature_gates::Mask<S>) -> bool
 pub fn feature_gates::FeatureGate<S>::is_enabled(&self, S) -> bool
 pub fn feature_gates::FeatureGate<S>::is_enabled_named(&self, &str) -> core::option::Option<bool>
 pub fn feature_gates::FeatureGate<S>::known_features(&self) -> impl core::iter::traits::iterator::Iterator<Item = (S, bool)> + '_
-pub fn feature_gates::FeatureGate<S>::parse(&str) -> core::result::Result<Self, feature_gates::Error>
+pub fn feature_gates::FeatureGate<S>::with_overrides(self, &str) -> core::result::Result<Self, feature_gates::Error>
 impl<S: feature_gates::FeatureSet> core::clone::Clone for feature_gates::FeatureGate<S>
 pub fn feature_gates::FeatureGate<S>::clone(&self) -> Self
 impl<S: feature_gates::FeatureSet> core::default::Default for feature_gates::FeatureGate<S>
@@ -72,38 +70,21 @@ pub fn feature_gates::FeatureGate<S>::default() -> Self
 impl<S: feature_gates::FeatureSet> core::fmt::Debug for feature_gates::FeatureGate<S>
 pub fn feature_gates::FeatureGate<S>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl<S: feature_gates::FeatureSet> core::marker::Copy for feature_gates::FeatureGate<S>
+impl<S: feature_gates::FeatureSet> core::str::traits::FromStr for feature_gates::FeatureGate<S>
+pub type feature_gates::FeatureGate<S>::Err = feature_gates::Error
+pub fn feature_gates::FeatureGate<S>::from_str(&str) -> core::result::Result<Self, feature_gates::Error>
 impl<S> core::marker::Forget for feature_gates::FeatureGate<S>
-impl<S> core::marker::Freeze for feature_gates::FeatureGate<S>
+impl<S> core::marker::Freeze for feature_gates::FeatureGate<S> where <S as feature_gates::FeatureSet>::Bits: core::marker::Freeze
 impl<S> core::marker::Move for feature_gates::FeatureGate<S>
-impl<S> core::marker::Send for feature_gates::FeatureGate<S>
-impl<S> core::marker::Sync for feature_gates::FeatureGate<S>
-impl<S> core::marker::Unpin for feature_gates::FeatureGate<S>
-impl<S> core::marker::UnsafeUnpin for feature_gates::FeatureGate<S>
-impl<S> core::panic::unwind_safe::RefUnwindSafe for feature_gates::FeatureGate<S>
-impl<S> core::panic::unwind_safe::UnwindSafe for feature_gates::FeatureGate<S>
-pub struct feature_gates::FeatureGateBuilder<S: feature_gates::FeatureSet>
-impl<S: feature_gates::FeatureSet> feature_gates::FeatureGateBuilder<S>
-pub fn feature_gates::FeatureGateBuilder<S>::build(self) -> feature_gates::FeatureGate<S>
-pub const fn feature_gates::FeatureGateBuilder<S>::new() -> Self
-pub fn feature_gates::FeatureGateBuilder<S>::try_parse(&mut self, &str) -> core::result::Result<(), feature_gates::Error>
-impl<S: feature_gates::FeatureSet> core::default::Default for feature_gates::FeatureGateBuilder<S>
-pub fn feature_gates::FeatureGateBuilder<S>::default() -> Self
-impl<S: feature_gates::FeatureSet> core::fmt::Debug for feature_gates::FeatureGateBuilder<S>
-pub fn feature_gates::FeatureGateBuilder<S>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl<S> core::marker::Forget for feature_gates::FeatureGateBuilder<S>
-impl<S> core::marker::Freeze for feature_gates::FeatureGateBuilder<S>
-impl<S> core::marker::Move for feature_gates::FeatureGateBuilder<S>
-impl<S> core::marker::Send for feature_gates::FeatureGateBuilder<S>
-impl<S> core::marker::Sync for feature_gates::FeatureGateBuilder<S>
-impl<S> core::marker::Unpin for feature_gates::FeatureGateBuilder<S>
-impl<S> core::marker::UnsafeUnpin for feature_gates::FeatureGateBuilder<S>
-impl<S> core::panic::unwind_safe::RefUnwindSafe for feature_gates::FeatureGateBuilder<S>
-impl<S> core::panic::unwind_safe::UnwindSafe for feature_gates::FeatureGateBuilder<S>
+impl<S> core::marker::Send for feature_gates::FeatureGate<S> where <S as feature_gates::FeatureSet>::Bits: core::marker::Send
+impl<S> core::marker::Sync for feature_gates::FeatureGate<S> where <S as feature_gates::FeatureSet>::Bits: core::marker::Sync
+impl<S> core::marker::Unpin for feature_gates::FeatureGate<S> where <S as feature_gates::FeatureSet>::Bits: core::marker::Unpin
+impl<S> core::marker::UnsafeUnpin for feature_gates::FeatureGate<S> where <S as feature_gates::FeatureSet>::Bits: core::marker::UnsafeUnpin
+impl<S> core::panic::unwind_safe::RefUnwindSafe for feature_gates::FeatureGate<S> where <S as feature_gates::FeatureSet>::Bits: core::panic::unwind_safe::RefUnwindSafe
+impl<S> core::panic::unwind_safe::UnwindSafe for feature_gates::FeatureGate<S> where <S as feature_gates::FeatureSet>::Bits: core::panic::unwind_safe::UnwindSafe
 #[repr(transparent)] pub struct feature_gates::Mask<S: feature_gates::FeatureSet>
 impl<S: feature_gates::FeatureSet> feature_gates::Mask<S>
-pub const feature_gates::Mask<S>::ALL: Self
 pub const feature_gates::Mask<S>::NONE: Self
-pub const fn feature_gates::Mask<S>::bits(&self) -> u64
 pub fn feature_gates::Mask<S>::of(S) -> Self
 impl<S: feature_gates::FeatureSet> core::clone::Clone for feature_gates::Mask<S>
 pub fn feature_gates::Mask<S>::clone(&self) -> Self
@@ -116,12 +97,12 @@ pub fn feature_gates::Mask<S>::bitor(self, Self) -> Self
 impl<S: feature_gates::FeatureSet> core::ops::bit::BitOrAssign for feature_gates::Mask<S>
 pub fn feature_gates::Mask<S>::bitor_assign(&mut self, Self)
 impl<S> core::marker::Forget for feature_gates::Mask<S>
-impl<S> core::marker::Freeze for feature_gates::Mask<S>
+impl<S> core::marker::Freeze for feature_gates::Mask<S> where <S as feature_gates::FeatureSet>::Bits: core::marker::Freeze
 impl<S> core::marker::Move for feature_gates::Mask<S>
-impl<S> core::marker::Send for feature_gates::Mask<S>
-impl<S> core::marker::Sync for feature_gates::Mask<S>
-impl<S> core::marker::Unpin for feature_gates::Mask<S>
-impl<S> core::marker::UnsafeUnpin for feature_gates::Mask<S>
-impl<S> core::panic::unwind_safe::RefUnwindSafe for feature_gates::Mask<S>
-impl<S> core::panic::unwind_safe::UnwindSafe for feature_gates::Mask<S>
+impl<S> core::marker::Send for feature_gates::Mask<S> where <S as feature_gates::FeatureSet>::Bits: core::marker::Send
+impl<S> core::marker::Sync for feature_gates::Mask<S> where <S as feature_gates::FeatureSet>::Bits: core::marker::Sync
+impl<S> core::marker::Unpin for feature_gates::Mask<S> where <S as feature_gates::FeatureSet>::Bits: core::marker::Unpin
+impl<S> core::marker::UnsafeUnpin for feature_gates::Mask<S> where <S as feature_gates::FeatureSet>::Bits: core::marker::UnsafeUnpin
+impl<S> core::panic::unwind_safe::RefUnwindSafe for feature_gates::Mask<S> where <S as feature_gates::FeatureSet>::Bits: core::panic::unwind_safe::RefUnwindSafe
+impl<S> core::panic::unwind_safe::UnwindSafe for feature_gates::Mask<S> where <S as feature_gates::FeatureSet>::Bits: core::panic::unwind_safe::UnwindSafe
 pub trait feature_gates::FeatureSet: __sealed::Sealed + core::marker::Copy + 'static

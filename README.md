@@ -1,12 +1,12 @@
 # feature-gates
 
-etcd / Kubernetes 风格的 Feature Gate：`#[derive(FeatureSet)]` + 编译期索引 + `u64` bitset + clap 集成。
+etcd / Kubernetes 风格的 Feature Gate：`#[derive(FeatureSet)]` + 编译期索引 + 位集宽度自适应 + clap 集成。
 
 - 声明只需一个 enum 和每个变体的阶段：`#[stage(Alpha)]`。默认值与锁定由阶段决定，没有别的开关
-- 零运行时依赖（编译期仅 syn / quote / proc-macro2），0–64 个 Feature
-- `FeatureGate<S>` 是 `#[repr(transparent)]` 的 `u64`：`Copy`、无条件 `Send + Sync`
+- 零运行时依赖（编译期仅 syn / quote / proc-macro2）；0–256 个 Feature，位集 ≤ 64 个时就是单个 `u64`
+- `FeatureGate<S>` 是 `#[repr(transparent)]` 的位集：`Copy`、无条件 `Send + Sync`
 - **查询是热路径**：`is_enabled(Set::X)`、`any_enabled` / `all_enabled` 全部编译为一次位测试
-- 解析 `--feature-gates=Name1=true,Name2=false`：零堆分配、失败时原子（bits 不变）、同名 last-write-wins
+- 解析 `--feature-gates=Name1=true,Name2=false`：零堆分配、失败时原子、同名 last-write-wins
 
 ## 适用范围
 
@@ -36,7 +36,7 @@ pub enum AppFeatures {
     TxnModeWriteWithSharedBuffer,
 }
 
-let gate = FeatureGate::<AppFeatures>::parse("CompactHashCheck=true,LeaseCheckpoint=false").unwrap();
+let gate: FeatureGate<AppFeatures> = "CompactHashCheck=true,LeaseCheckpoint=false".parse().unwrap();
 
 assert!(gate.is_enabled(AppFeatures::CompactHashCheck));
 assert!(!gate.is_enabled(AppFeatures::LeaseCheckpoint));
@@ -55,37 +55,51 @@ assert_eq!(AppFeatures::LeaseCheckpoint.since(), Some("1.4.0"));
 assert_eq!(gate.known_features().count(), 3);
 ```
 
-`#[derive(FeatureSet)]` 只实现密封的 [`FeatureSet`]，并在 enum 上生成元数据方法（`ALL`、`name`、
-`stage`、`since`、`default`）与 `builder()`。`Debug` / `Clone` / `Copy` 由你自己的 derive 提供，
-enum 需要 `Copy`。
+## API 一览
+
+整张公开面就这些：
+
+| 项 | 用途 |
+|---|---|
+| `#[derive(FeatureSet)]` | 声明 Feature set；在 enum 上生成 `ALL`、`name`、`stage`、`since`、`enabled_by_default` |
+| [`FeatureGate<S>`] | 生效值快照：`FromStr`、`DEFAULT`、`with_overrides`、`is_enabled`、`is_enabled_named`、`any_enabled` / `all_enabled`、`known_features`；`Copy` + `Debug` |
+| [`Mask<S>`] | 批量查询的掩码：`of`、`NONE`、`\|` |
+| [`Stage`] | `Alpha` / `Beta` / `GA` / `Deprecated` |
+| [`Error`] | 解析错误：`UnknownFeature` / `InvalidFormat` / `LockedFeature` |
+
+`Debug` / `Clone` / `Copy` 由你自己的 derive 提供，enum 需要 `Copy`。`FeatureSet` 是密封 trait，
+只作为泛型边界存在，不需要实现它。
 
 ## 查询：全部是一次位测试
 
 `FeatureGate` 只有一条不变量：**存储位里每个锁定位都等于它的默认值**。它由两个构造点
-保证——`try_parse` 拒绝覆盖锁定项，`from_bits` 把锁定位归一化——所以任何查询都不需要
-归一化：
+保证——`with_overrides` 拒绝覆盖锁定项，内部的 `from_bits` 把锁定位归一化——所以任何查询都
+不需要归一化：
 
 | 查询 | 编译结果 |
 |---|---|
 | `gate.is_enabled(AppFeatures::X)` | 一次 `bit & mask != 0`；常量变体的掩码在编译期折叠成立即数 |
-| `gate.any_enabled(mask)` / `all_enabled(mask)` | 同上，`mask: Mask<S>`，`const fn` |
+| `gate.any_enabled(mask)` / `all_enabled(mask)` | 同上，`mask: Mask<S>` |
 | `gate.is_enabled_named(name)` | 名字查表 + 一次位测试 |
 | `gate.known_features()` | 遍历 `S::ALL`，每项一次位测试，产出 `(S, bool)` |
 
-`Mask<S>` 只能由该 set 自己的 Feature 组合（`Mask::of(S::X)`、`Mask::NONE`、`Mask::ALL`、`|`），
+`Mask<S>` 只能由该 set 自己的 Feature 组合（`Mask::of(S::X)`、`Mask::NONE`、`|`），
 拿另一个 set 的 Feature 来查询是编译错误，而不是静默读到未定义的位。
 
+位集宽度随 Feature 数自适应：≤ 64 个是单个 `u64`，更多是 `[u64; N]`；`u64` 情形下字下标
+恒为 0，单态化后与手写位运算是同一批指令。
+
 按名查表按 set 大小在编译期选择策略：不超过 4 个 Feature 时线性扫描（约 1.4 ns），否则走
-编译期构建的哈希索引（约 4.9 ns，与位置无关）。
+编译期构建的哈希索引（约 4.8 ns，与位置无关）。
 
 ## 解析
 
-`FeatureGateBuilder::try_parse` 是唯一的解析原语，可反复调用、层层叠加，后一层覆盖前一层，
-同一层内最后一对生效；任何一对非法都返回 [`Error`] 且 `builder` 保持不变。空输入
-（`""`、`",,,"`、纯空白）是 no-op。
+两个入口共用同一个解析原语：`raw.parse::<FeatureGate<S>>()` 从默认值出发解析一层；
+`gate.with_overrides(raw)?` 在已有 gate 上再叠一层——后一层覆盖前一层，同一层内最后一对生效。
+任何一对非法都返回 [`Error`] 且原 gate 不变。空输入（`""`、`",,,"`、纯空白）是 no-op。
 
 ```rust
-# use feature_gates::FeatureSet;
+# use feature_gates::{FeatureGate, FeatureSet};
 /// 应用级 Feature。
 #[derive(Clone, Copy, FeatureSet)]
 pub enum AppFeatures {
@@ -98,28 +112,30 @@ pub enum AppFeatures {
 let config_file_gates = "CompactHashCheck=true";
 let cli_gates = "LeaseCheckpoint=false,CompactHashCheck=false";
 
-let mut builder = AppFeatures::builder();
-builder.try_parse(config_file_gates).unwrap(); // 第一层：配置文件
-builder.try_parse(cli_gates).unwrap(); // 第二层：命令行覆盖配置
-let gate = builder.build();
+let gate = FeatureGate::<AppFeatures>::DEFAULT
+    .with_overrides(config_file_gates)? // 第一层：配置文件
+    .with_overrides(cli_gates)?; // 第二层：命令行覆盖配置
 
 assert!(!gate.is_enabled(AppFeatures::CompactHashCheck)); // 命令行覆盖了配置文件
 assert!(!gate.is_enabled(AppFeatures::LeaseCheckpoint));
+# Ok::<(), feature_gates::Error>(())
 ```
 
 语法：`Name=true|false`，逗号分隔，`Name` 两端与值两端的空白会被裁剪。错误类型
-`feature_gates::Error` 实现 `Display` + `std::error::Error`，覆盖未知 Feature（附已知项列表）、
-格式错误、锁定项覆盖三种情况；`#[non_exhaustive]`，`match` 时请留通配分支。
+[`Error`] 实现 `Display` + `std::error::Error`，覆盖未知 Feature（附已知项列表）、格式错误、
+锁定项覆盖三种情况；`#[non_exhaustive]`，`match` 时请留通配分支。
 
 ## clap 集成
 
-`FeatureGate::<S>::parse` 本身就是 `fn(&str) -> Result<FeatureGate<S>, Error>`，clap 直接接受；
-库本身不依赖 clap，错误信息走 clap 标准格式。
+`FeatureGate<S>` 实现了 `FromStr`，clap 的 derive 自动用它做 value parser；库本身不依赖 clap，
+错误信息走 clap 标准格式。命令行与环境变量是 clap 的两个值来源，解析与校验走同一个
+`FromStr`，所以 `env = "…"` 不需要任何额外代码，优先级由 clap 决定（命令行 > 环境变量 >
+`unwrap_or_default()` 的阶段默认值）：
 
 ```toml
 [dependencies]
 feature-gates = "0.1"
-clap = { version = "4.6", features = ["derive"] }
+clap = { version = "4.6", features = ["derive", "env"] }
 ```
 
 ```rust
@@ -136,7 +152,8 @@ pub enum AppFeatures {
 
 #[derive(Parser, Debug)]
 struct Args {
-    #[arg(long, value_parser = FeatureGate::<AppFeatures>::parse)]
+    /// 以逗号分隔的 `Name=true|false` 覆盖默认值；环境变量同义，命令行优先。
+    #[arg(long, env = "FEATURE_GATES")]
     feature_gates: Option<FeatureGate<AppFeatures>>,
 }
 
@@ -148,11 +165,50 @@ assert!(gate.is_enabled(AppFeatures::CompactHashCheck));
 
 ```text
 $ app --feature-gates=Nope=true
-error: invalid value 'Nope=true' for '--feature-gates <FEATURE_GATES>':
-       unknown feature: Nope (known: CompactHashCheck, LeaseCheckpoint)
+error: invalid value 'Nope=true' for '--feature-gates <FEATURE_GATES>': unknown feature: Nope (known: CompactHashCheck, LeaseCheckpoint)
+
+For more information, try '--help'.
+$ FEATURE_GATES=Nope=true app
+error: invalid value 'Nope=true' for '--feature-gates <FEATURE_GATES>': unknown feature: Nope (known: CompactHashCheck, LeaseCheckpoint)
+
+For more information, try '--help'.
 ```
 
-需要多个来源叠加时，参数保留为 `String`，在业务代码里用 `builder.try_parse` 逐层应用。
+需要多个来源叠加（配置文件 + 环境变量 + 命令行各自一层、后者覆盖前者）时，参数声明为
+`String`，在业务代码里用 `with_overrides` 逐层应用：
+
+```rust
+# use feature_gates::{FeatureGate, FeatureSet};
+# #[derive(Clone, Copy, FeatureSet)]
+# pub enum AppFeatures {
+#     #[stage(Alpha)]
+#     CompactHashCheck,
+#     #[stage(Beta)]
+#     LeaseCheckpoint,
+# }
+use clap::Parser;
+
+#[derive(Parser, Debug)]
+struct Args {
+    #[arg(long, env = "FEATURE_GATES")]
+    feature_gates: Option<String>,
+}
+
+fn resolve(raw: Option<&str>) -> Result<FeatureGate<AppFeatures>, feature_gates::Error> {
+    let config_file = "CompactHashCheck=true"; // 第一层：配置文件
+    let mut gate = FeatureGate::<AppFeatures>::DEFAULT.with_overrides(config_file)?;
+    if let Some(raw) = raw {
+        gate = gate.with_overrides(raw)?; // 第二层：环境变量 / 命令行
+    }
+    Ok(gate)
+}
+
+let args = Args::parse_from(["app", "--feature-gates=LeaseCheckpoint=false"]);
+let gate = resolve(args.feature_gates.as_deref())?;
+assert!(gate.is_enabled(AppFeatures::CompactHashCheck));
+assert!(!gate.is_enabled(AppFeatures::LeaseCheckpoint));
+# Ok::<(), feature_gates::Error>(())
+```
 
 ## 编译期保证
 
@@ -162,7 +218,7 @@ error: invalid value 'Nope=true' for '--feature-gates <FEATURE_GATES>':
 - 每个变体必须带 `#[stage(…)]`，阶段只能是 `Alpha` / `Beta` / `GA` / `Deprecated`
 - `GA` 不能声明 `default`；`Deprecated` 必须声明 `default`
 - `default` 只能是 `true` / `false`，`since` 只能是字符串；不认识的 key 报错
-- Feature 数量 ≤ 64；变体必须无字段；enum 不能有泛型
+- Feature 数量 ≤ 256；变体必须无字段；enum 不能有泛型
 
 `FeatureSet` 是密封 trait：只有 derive 能实现。位序号即声明顺序，库内部的 `META` 表与 enum
 上的元数据方法由同一份声明生成，不可能漂移。
@@ -183,21 +239,24 @@ error: invalid value 'Nope=true' for '--feature-gates <FEATURE_GATES>':
 
 ## 性能
 
-`cargo bench --bench gate`（criterion 0.8 默认采样，rustc 1.101，x86_64 Linux 单机参考值）：
+`cargo bench -p feature-gates --bench gate`（criterion 0.8 默认采样，rustc 1.101，x86_64 Linux
+单机参考值；除注明外为 64 个 Feature 的 set）：
 
 | 用例 | 时间 |
 |---|---|
 | `try_parse` 1 对 | 17 ns |
-| `try_parse` 8 对 | 137 ns |
-| `try_parse` 64 对 | 1.17 µs |
-| `try_parse` 未知 Feature（错误路径） | 48 ns |
+| `try_parse` 8 对 | 141 ns |
+| `try_parse` 64 对 | 1.24 µs |
+| `try_parse` 未知 Feature（错误路径） | 52 ns |
 | `is_enabled(Set::X)`，常量变体 | 0.48 ns |
-| `is_enabled(feature)`，运行时才知道的变体 | 0.85 ns |
+| `is_enabled(feature)`，运行时才知道的变体 | 0.86 ns |
 | `any_enabled` / `all_enabled` | 0.73 ns |
-| `known_features`（64 个 Feature） | 0.47 ns |
-| `is_enabled_named`（≤ 4 个 Feature，线性扫描） | 1.4 ns |
+| `known_features`（64 个 Feature） | 0.48 ns |
+| `is_enabled_named`（≤ 4 个 Feature，线性扫描） | 1.55 ns |
 | `is_enabled_named`（64 个 Feature，哈希索引，与位置无关） | 4.8 ns |
-| `Debug` 格式化（64 个 Feature） | 0.99 µs |
+| `Debug` 格式化（64 个 Feature） | 1.0 µs |
+| 70 个 Feature（`[u64; 2]`）：`is_enabled` 常量 / 运行时 / `any_enabled` | 0.48 / 1.23 / 1.01 ns |
+| 70 个 Feature：`try_parse` 70 对 / `is_enabled_named` | 1.30 µs / 5.2 ns |
 
 成功解析与全部查询路径零堆分配（`tests/zero_alloc.rs` 以计数分配器门禁）。
 
@@ -206,10 +265,10 @@ error: invalid value 'Nope=true' for '--feature-gates <FEATURE_GATES>':
 `crates/feature-gates/examples/with_clap.rs` 演示 clap 集成与多来源叠加，`--use-b` 切换：
 
 ```bash
-cargo run --example with_clap
-cargo run --example with_clap -- --feature-gates=CompactHashCheck=true
-cargo run --example with_clap -- --feature-gates=Nope=true          # clap 报错，exit 2
-cargo run --example with_clap -- --use-b --feature-gates=Nope=true  # 业务代码处理错误，exit 1
+cargo run -p feature-gates --example with_clap
+cargo run -p feature-gates --example with_clap -- --feature-gates=CompactHashCheck=true
+cargo run -p feature-gates --example with_clap -- --feature-gates=Nope=true          # clap 报错，exit 2
+cargo run -p feature-gates --example with_clap -- --use-b --feature-gates=Nope=true  # 业务代码处理错误，exit 1
 ```
 
 ## 测试

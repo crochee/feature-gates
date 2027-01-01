@@ -7,8 +7,8 @@ use syn::{
     Attribute, Data, DeriveInput, Error, Fields, Ident, Lit, LitStr, Meta, Result, Token, Variant,
 };
 
-/// bitset 是 `u64`，一个 set 最多 64 个 Feature。
-const MAX_FEATURES: usize = 64;
+/// 按名查表的索引只有 `u16` 个槽位、每个 Feature 占 4 个：一个 set 最多 256 个 Feature。
+const MAX_FEATURES: usize = 256;
 
 const ONLY_PLAIN_ENUM: &str = "FeatureSet only supports enums without generics";
 
@@ -124,7 +124,7 @@ pub(crate) fn analyze(input: &DeriveInput) -> Result<Vec<Feature>> {
         if index == MAX_FEATURES {
             combine(
                 &mut errors,
-                Error::new_spanned(variant, "at most 64 features are supported"),
+                Error::new_spanned(variant, "at most 256 features are supported"),
             );
             break;
         }
@@ -525,19 +525,19 @@ mod tests {
     }
 
     #[test]
-    fn rule11_rejects_more_than_64_variants() {
+    fn rule11_rejects_more_than_256_variants() {
         let variants = |count: usize| {
             (0..count)
                 .map(|i| format!("#[stage(Alpha)] V{i}"))
                 .collect::<Vec<_>>()
                 .join(",")
         };
-        // 64 个正好用满 bitset。
-        let full = format!("#[derive(FeatureSet)] enum E {{ {} }}", variants(64));
-        assert_eq!(analyze_str(&full).unwrap().len(), 64);
-        // 第 65 个被拒绝。
-        let over = format!("#[derive(FeatureSet)] enum E {{ {} }}", variants(65));
-        assert_rejected(&over, "at most 64 features are supported");
+        // 256 个正好用满名字索引。
+        let full = format!("#[derive(FeatureSet)] enum E {{ {} }}", variants(256));
+        assert_eq!(analyze_str(&full).unwrap().len(), 256);
+        // 第 257 个被拒绝。
+        let over = format!("#[derive(FeatureSet)] enum E {{ {} }}", variants(257));
+        assert_rejected(&over, "at most 256 features are supported");
     }
 
     #[test]

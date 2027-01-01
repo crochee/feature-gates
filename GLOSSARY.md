@@ -9,7 +9,7 @@ etcd / Kubernetes 风格 Feature Gate 库的领域语言。实现细节不在这
 _Avoid_: flag、option、toggle
 
 **Feature set（特性集）**:
-一个 `#[derive(FeatureSet)]` 的无字段 enum，一起声明、一起查询的一组 Feature（0–64 个）；
+一个 `#[derive(FeatureSet)]` 的无字段 enum，一起声明、一起查询的一组 Feature（0–256 个）；
 每个 set 对应一种 **Feature Gate**。
 _Avoid_: group、category、registry
 

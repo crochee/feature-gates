@@ -7,7 +7,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use feature_gates::{FeatureSet, Mask};
+use feature_gates::{FeatureGate, FeatureSet, Mask};
 
 struct Counting;
 
@@ -65,19 +65,21 @@ const ROUNDS: usize = 10_000;
 fn parse_and_query_hot_paths_do_not_allocate() {
     // 独立线程：与 libtest 框架线程的输出缓冲分配隔离。
     let (err_allocs, hot_allocs) = std::thread::spawn(|| {
-        let mut builder = Bench::builder();
-        builder.try_parse(RAW).expect("warm-up");
+        let mut gate = FeatureGate::<Bench>::DEFAULT
+            .with_overrides(RAW)
+            .expect("warm-up");
 
         let err_before = ALLOCS.load(Ordering::Relaxed);
-        let err = builder.try_parse("Nope=true").expect_err("unknown feature");
+        let err = gate
+            .with_overrides("Nope=true")
+            .expect_err("unknown feature");
         let err_allocs = ALLOCS.load(Ordering::Relaxed) - err_before;
         drop(err);
 
         let before = ALLOCS.load(Ordering::Relaxed);
         for _ in 0..ROUNDS {
-            builder.try_parse(RAW).expect("valid input");
+            gate = gate.with_overrides(RAW).expect("valid input");
         }
-        let gate = builder.build();
         let mut acc = 0usize;
         for _ in 0..ROUNDS {
             acc += gate.is_enabled(Bench::A) as usize;

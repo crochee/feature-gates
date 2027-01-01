@@ -34,11 +34,119 @@ pub enum Stage {
 }
 
 /// 密封标记：只有 `#[derive(FeatureSet)]` 能实现 [`FeatureSet`]，因此展开出的每条不变量
-/// （数量 ≤ 64、名字与 `META` 一致、位序号即声明顺序）对全部实现成立。
+/// （数量 ≤ 256、名字与 `META` 一致、位序号即声明顺序）对全部实现成立。
 #[doc(hidden)]
 pub mod __sealed {
     /// 密封 trait；下游不应也无法实现。
     pub trait Sealed {}
+}
+
+/// 位集中的一个位：`word` 是 `u64` 字的下标，`mask` 是字内掩码。
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bit {
+    /// `u64` 字下标（`声明顺序 / 64`）。`u8`：最多 256 个 Feature，行大小与无此字段时相同（32 字节）。
+    pub word: u8,
+    /// 字内掩码（`1 << 声明顺序 % 64`）。
+    pub mask: u64,
+}
+
+/// 位集：derive 按变体数选宽度（≤ 64 为 `u64`，否则 `[u64; N]`），库对它泛型。
+/// `u64` 情形单态化后 `word` 恒为 0，折叠成与手写位运算相同的指令。库内部使用。
+#[doc(hidden)]
+pub trait Bits: Copy + Eq + fmt::Debug {
+    /// 全零。
+    const ZERO: Self;
+    /// `bit` 是否置位。
+    fn get(self, bit: Bit) -> bool;
+    /// 置位。
+    fn set(&mut self, bit: Bit);
+    /// 清位。
+    fn clear(&mut self, bit: Bit);
+    /// `(self & !touched) | set`：`touched` 标出的位换成 `set` 的对应位，其余保留。
+    fn overlay(self, touched: Self, set: Self) -> Self;
+    /// 并集。
+    fn or(self, rhs: Self) -> Self;
+    /// 与 `rhs` 有公共位。
+    fn intersects(self, rhs: Self) -> bool;
+    /// 包含 `rhs` 的全部位。
+    fn contains(self, rhs: Self) -> bool;
+    /// 只含 `bit`。
+    fn from_bit(bit: Bit) -> Self;
+}
+
+impl Bits for u64 {
+    const ZERO: Self = 0;
+    #[inline(always)]
+    fn get(self, bit: Bit) -> bool {
+        self & bit.mask != 0
+    }
+    #[inline(always)]
+    fn set(&mut self, bit: Bit) {
+        *self |= bit.mask;
+    }
+    #[inline(always)]
+    fn clear(&mut self, bit: Bit) {
+        *self &= !bit.mask;
+    }
+    #[inline(always)]
+    fn overlay(self, touched: Self, set: Self) -> Self {
+        (self & !touched) | set
+    }
+    #[inline(always)]
+    fn or(self, rhs: Self) -> Self {
+        self | rhs
+    }
+    #[inline(always)]
+    fn intersects(self, rhs: Self) -> bool {
+        self & rhs != 0
+    }
+    #[inline(always)]
+    fn contains(self, rhs: Self) -> bool {
+        self & rhs == rhs
+    }
+    #[inline(always)]
+    fn from_bit(bit: Bit) -> Self {
+        bit.mask
+    }
+}
+
+impl<const N: usize> Bits for [u64; N] {
+    const ZERO: Self = [0; N];
+    #[inline(always)]
+    fn get(self, bit: Bit) -> bool {
+        self[bit.word as usize] & bit.mask != 0
+    }
+    #[inline(always)]
+    fn set(&mut self, bit: Bit) {
+        self[bit.word as usize] |= bit.mask;
+    }
+    #[inline(always)]
+    fn clear(&mut self, bit: Bit) {
+        self[bit.word as usize] &= !bit.mask;
+    }
+    #[inline(always)]
+    fn overlay(self, touched: Self, set: Self) -> Self {
+        std::array::from_fn(|i| (self[i] & !touched[i]) | set[i])
+    }
+    #[inline(always)]
+    fn or(self, rhs: Self) -> Self {
+        std::array::from_fn(|i| self[i] | rhs[i])
+    }
+    #[inline(always)]
+    fn intersects(self, rhs: Self) -> bool {
+        self.iter().zip(rhs).any(|(a, b)| a & b != 0)
+    }
+    #[inline(always)]
+    fn contains(self, rhs: Self) -> bool {
+        self.iter().zip(rhs).all(|(a, b)| a & b == b)
+    }
+    #[inline(always)]
+    fn from_bit(bit: Bit) -> Self {
+        let mut bits = Self::ZERO;
+        bits[bit.word as usize] = bit.mask;
+        bits
+    }
 }
 
 /// derive 生成的元数据行：库内部按它解析与查询，不是公开 API。
@@ -49,7 +157,9 @@ pub mod __sealed {
 pub struct Meta {
     /// Feature 名，即 `--feature-gates` 中使用的变体名。
     pub name: &'static str,
-    /// 位掩码：`1 << 声明顺序`。
+    /// `u64` 字下标（`声明顺序 / 64`）。`u8`：最多 256 个 Feature，行大小与无此字段时相同（32 字节）。
+    pub word: u8,
+    /// 字内掩码（`1 << 声明顺序 % 64`）。
     pub mask: u64,
     /// 默认值。
     pub default: bool,
@@ -62,7 +172,7 @@ pub struct Meta {
 /// 一个 Feature set：用 `#[derive(FeatureSet)]` 声明的无字段 enum，每个变体带 `#[stage(…)]`。
 ///
 /// 已密封——只有 derive 能实现。下游把它当作 [`FeatureGate<S>`] 的类型参数，并用 derive 在
-/// enum 上生成的方法读元数据（`ALL`、`name`、`stage`、`since`、`default`）与构造 builder。
+/// enum 上生成的方法读元数据（`ALL`、`name`、`stage`、`since`、`enabled_by_default`）。
 /// enum 需要 `Copy`；derive 不替你生成 `Debug` / `Clone` / `Copy`，避免与你自己的 derive 冲突。
 ///
 /// # 语法
@@ -97,9 +207,7 @@ pub struct Meta {
 ///     LegacyV1,
 /// }
 ///
-/// let mut builder = AppFeatures::builder();
-/// builder.try_parse("CompactHashCheck=true").unwrap();
-/// let gate = builder.build();
+/// let gate: FeatureGate<AppFeatures> = "CompactHashCheck=true".parse().unwrap();
 ///
 /// assert!(gate.is_enabled(AppFeatures::CompactHashCheck));
 /// assert!(gate.is_enabled(AppFeatures::LeaseCheckpoint)); // Beta 默认开
@@ -149,85 +257,71 @@ pub struct Meta {
 /// pub enum S { #[stage(Beta, until = "2.0")] X }
 /// ```
 ///
-/// 超过 64 个 Feature：
+/// 超过 256 个 Feature（名字索引每 Feature 4 个 `u16` 槽）：
 ///
 /// ```compile_fail
 /// use feature_gates::FeatureSet;
-/// #[derive(Clone, Copy, FeatureSet)]
-/// pub enum TooMany {
-///     #[stage(Alpha)] F00, #[stage(Alpha)] F01, #[stage(Alpha)] F02,
-///     #[stage(Alpha)] F03, #[stage(Alpha)] F04, #[stage(Alpha)] F05,
-///     #[stage(Alpha)] F06, #[stage(Alpha)] F07, #[stage(Alpha)] F08,
-///     #[stage(Alpha)] F09, #[stage(Alpha)] F10, #[stage(Alpha)] F11,
-///     #[stage(Alpha)] F12, #[stage(Alpha)] F13, #[stage(Alpha)] F14,
-///     #[stage(Alpha)] F15, #[stage(Alpha)] F16, #[stage(Alpha)] F17,
-///     #[stage(Alpha)] F18, #[stage(Alpha)] F19, #[stage(Alpha)] F20,
-///     #[stage(Alpha)] F21, #[stage(Alpha)] F22, #[stage(Alpha)] F23,
-///     #[stage(Alpha)] F24, #[stage(Alpha)] F25, #[stage(Alpha)] F26,
-///     #[stage(Alpha)] F27, #[stage(Alpha)] F28, #[stage(Alpha)] F29,
-///     #[stage(Alpha)] F30, #[stage(Alpha)] F31, #[stage(Alpha)] F32,
-///     #[stage(Alpha)] F33, #[stage(Alpha)] F34, #[stage(Alpha)] F35,
-///     #[stage(Alpha)] F36, #[stage(Alpha)] F37, #[stage(Alpha)] F38,
-///     #[stage(Alpha)] F39, #[stage(Alpha)] F40, #[stage(Alpha)] F41,
-///     #[stage(Alpha)] F42, #[stage(Alpha)] F43, #[stage(Alpha)] F44,
-///     #[stage(Alpha)] F45, #[stage(Alpha)] F46, #[stage(Alpha)] F47,
-///     #[stage(Alpha)] F48, #[stage(Alpha)] F49, #[stage(Alpha)] F50,
-///     #[stage(Alpha)] F51, #[stage(Alpha)] F52, #[stage(Alpha)] F53,
-///     #[stage(Alpha)] F54, #[stage(Alpha)] F55, #[stage(Alpha)] F56,
-///     #[stage(Alpha)] F57, #[stage(Alpha)] F58, #[stage(Alpha)] F59,
-///     #[stage(Alpha)] F60, #[stage(Alpha)] F61, #[stage(Alpha)] F62,
-///     #[stage(Alpha)] F63, #[stage(Alpha)] F64,
+/// macro_rules! many {
+///     ($($f:ident),* $(,)?) => {
+///         #[derive(Clone, Copy, FeatureSet)]
+///         enum TooMany { $(#[stage(Alpha)] $f),* }
+///     };
 /// }
+/// many!(
+///     F000, F001, F002, F003, F004, F005, F006, F007, F008, F009,
+///     F010, F011, F012, F013, F014, F015, F016, F017, F018, F019,
+///     F020, F021, F022, F023, F024, F025, F026, F027, F028, F029,
+///     F030, F031, F032, F033, F034, F035, F036, F037, F038, F039,
+///     F040, F041, F042, F043, F044, F045, F046, F047, F048, F049,
+///     F050, F051, F052, F053, F054, F055, F056, F057, F058, F059,
+///     F060, F061, F062, F063, F064, F065, F066, F067, F068, F069,
+///     F070, F071, F072, F073, F074, F075, F076, F077, F078, F079,
+///     F080, F081, F082, F083, F084, F085, F086, F087, F088, F089,
+///     F090, F091, F092, F093, F094, F095, F096, F097, F098, F099,
+///     F100, F101, F102, F103, F104, F105, F106, F107, F108, F109,
+///     F110, F111, F112, F113, F114, F115, F116, F117, F118, F119,
+///     F120, F121, F122, F123, F124, F125, F126, F127, F128, F129,
+///     F130, F131, F132, F133, F134, F135, F136, F137, F138, F139,
+///     F140, F141, F142, F143, F144, F145, F146, F147, F148, F149,
+///     F150, F151, F152, F153, F154, F155, F156, F157, F158, F159,
+///     F160, F161, F162, F163, F164, F165, F166, F167, F168, F169,
+///     F170, F171, F172, F173, F174, F175, F176, F177, F178, F179,
+///     F180, F181, F182, F183, F184, F185, F186, F187, F188, F189,
+///     F190, F191, F192, F193, F194, F195, F196, F197, F198, F199,
+///     F200, F201, F202, F203, F204, F205, F206, F207, F208, F209,
+///     F210, F211, F212, F213, F214, F215, F216, F217, F218, F219,
+///     F220, F221, F222, F223, F224, F225, F226, F227, F228, F229,
+///     F230, F231, F232, F233, F234, F235, F236, F237, F238, F239,
+///     F240, F241, F242, F243, F244, F245, F246, F247, F248, F249,
+///     F250, F251, F252, F253, F254, F255, F256,
+/// );
 /// ```
 pub trait FeatureSet: __sealed::Sealed + Copy + 'static {
+    /// 位集类型：≤ 64 个 Feature 为 `u64`，否则 `[u64; N]`。
+    #[doc(hidden)]
+    type Bits: Bits;
     /// 全部 Feature 的元数据行，下标即位序号（声明顺序）。
     #[doc(hidden)]
     const META: &'static [Meta];
     /// 全部变体，顺序与 `META` 一致。
     #[doc(hidden)]
     const ALL: &'static [Self];
-    /// 该变体的位掩码：`1 << 声明顺序`。
+    /// 默认开启的位。
     #[doc(hidden)]
-    fn mask(self) -> u64;
-
-    /// 由各 [`Meta::default`] 汇总的默认 bitset。
+    const DEFAULT_BITS: Self::Bits;
+    /// 锁定 Feature 的位。
     #[doc(hidden)]
-    const DEFAULT_BITS: u64 = compute_default_bits(Self::META);
-    /// 所有锁定 Feature 的位掩码。
-    #[doc(hidden)]
-    const LOCKED_MASK: u64 = compute_locked_mask(Self::META);
+    const LOCKED_MASK: Self::Bits;
     /// 锁定且默认开启的位；[`FeatureGate::from_bits`] 归一化时无条件生效。
     #[doc(hidden)]
-    const LOCKED_ON_BITS: u64 = compute_locked_on_bits(Self::META);
-    /// 名字索引，从 `META` 派生（见 [`NameIndex`]）。
+    const LOCKED_ON_BITS: Self::Bits;
+    /// 该变体在位集里的位。
     #[doc(hidden)]
-    const NAME_INDEX: NameIndex = build_name_index(Self::META);
-
-    /// 按名查 [`Meta`]。Feature 不超过 [`LINEAR_SCAN_MAX`] 时线性扫描（比哈希快），
-    /// 否则走编译期哈希索引：一次哈希、平均约 1.2 次探测、一次字符串比较。
-    /// 分支条件是 set 的常量，monomorphization 后只保留一条路径。
+    fn bit(self) -> Bit;
+    /// 按名查 [`Meta`]：由 derive 生成（≤ [`LINEAR_SCAN_MAX`] 个 Feature 时线性扫描，否则走
+    /// 编译期哈希索引 [`lookup`]）；单态化后只保留一条路径。
     #[doc(hidden)]
-    #[inline]
-    fn lookup(name: &str) -> Option<&'static Meta> {
-        if Self::META.len() <= LINEAR_SCAN_MAX {
-            return Self::META.iter().find(|m| m.name == name);
-        }
-        let bytes = name.as_bytes();
-        let idx = &Self::NAME_INDEX;
-        let mask = idx.mask as usize;
-        let mut slot = (hash_name(bytes) as usize) & mask;
-        loop {
-            let entry = idx.slots[slot];
-            if entry == 0 {
-                return None;
-            }
-            let meta = &Self::META[entry as usize - 1];
-            if meta.name.as_bytes() == bytes {
-                return Some(meta);
-            }
-            slot = (slot + 1) & mask;
-        }
-    }
+    fn lookup(name: &str) -> Option<&'static Meta>;
 }
 
 /// 解析 `--feature-gates` 时的错误。
@@ -243,7 +337,7 @@ pub trait FeatureSet: __sealed::Sealed + Copy + 'static {
 ///     #[stage(Alpha)]
 ///     A,
 /// }
-/// let error = FeatureGate::<S>::parse("Nope=true").unwrap_err();
+/// let error: FeatureGate<S> = "Nope=true".parse().unwrap_err();
 /// match error {
 ///     Error::UnknownFeature { .. } => {}
 ///     Error::InvalidFormat { .. } => {}
@@ -307,56 +401,33 @@ impl std::error::Error for Error {}
 
 // ==================== 编译期索引 ====================
 
-/// 由元数据汇总默认 bitset（`default == true` 的位）。
-#[doc(hidden)]
-pub const fn compute_default_bits(meta: &[Meta]) -> u64 {
-    let mut bits = 0u64;
-    let mut i = 0;
-    while i < meta.len() {
-        if meta[i].default {
-            bits |= meta[i].mask;
-        }
-        i += 1;
-    }
-    bits
-}
-
-/// 由元数据汇总「锁定且默认开启」的位。
-#[doc(hidden)]
-pub const fn compute_locked_on_bits(meta: &[Meta]) -> u64 {
-    let mut b = 0u64;
-    let mut i = 0;
-    while i < meta.len() {
-        if meta[i].lock_to_default && meta[i].default {
-            b |= meta[i].mask;
-        }
-        i += 1;
-    }
-    b
-}
-
-/// 名字 → [`Meta`] 的编译期哈希索引（开放寻址，线性探测）。
+/// 名字 → [`Meta`] 的编译期哈希索引（开放寻址，线性探测），`N` 个槽（2 的幂）。
 ///
-/// 构建完全发生在 const 求值期：每个 set 在二进制里只是一个 256 字节以内的静态表，
-/// 运行时没有任何构建成本，也不分配。槽内存 `META` 下标 + 1，0 表示空槽。
+/// 构建完全发生在 const 求值期：运行时没有任何构建成本，也不分配。槽内存 `META` 下标 + 1，
+/// 0 表示空槽。`N` 由 derive 按 Feature 数选定（[`index_slot_count`]），所以表的大小随 set
+/// 自适应：64 个 Feature 是 512 字节，而不是固定的大表。
 #[doc(hidden)]
 #[derive(Clone, Copy)]
-pub struct NameIndex {
-    /// 探测窗口掩码：槽数（2 的幂）− 1，按 Feature 数量在编译期选定。
+pub struct NameIndex<const N: usize> {
+    /// 探测窗口掩码：`N − 1`（`N` 是 2 的幂），按 Feature 数量在编译期选定。
     mask: u32,
-    slots: [u8; NAME_INDEX_SLOTS],
+    slots: [u16; N],
 }
 
-/// 索引表最大槽数（2 的幂）。
+/// 索引表最大槽数（2 的幂）：每 Feature 4 个槽 × 最多 256 个 Feature。
 #[doc(hidden)]
-pub const NAME_INDEX_SLOTS: usize = 256;
+pub const NAME_INDEX_SLOTS: usize = 1024;
+
+/// Feature 数上限：名字索引每 Feature 4 个 `u16` 槽，`NAME_INDEX_SLOTS / 4`。
+#[doc(hidden)]
+pub const MAX_FEATURES: usize = NAME_INDEX_SLOTS / 4;
 
 /// Feature 数不超过它时按名查询走线性扫描：几次内联比较比一次哈希加两次依赖加载更快。
 /// 实测分界在 4 左右（见 `benches/gate.rs` 的 `small` 组）。
 #[doc(hidden)]
 pub const LINEAR_SCAN_MAX: usize = 4;
 
-/// 探测窗口按 Feature 数量自适应：`next_pow2(4·n)`，夹在 `[8, 256]`。
+/// 探测窗口按 Feature 数量自适应：`next_pow2(4·n)`，夹在 `[8, NAME_INDEX_SLOTS]`。
 ///
 /// Feature 通常很少（0–64 个）：少量时整张表落在一个缓存行内，探测约 1 次；
 /// 64 个时装载因子 0.25，平均约 1.2 次探测。
@@ -400,85 +471,216 @@ pub const fn hash_name(bytes: &[u8]) -> u64 {
     h
 }
 
-/// 从 `META` 构建名字索引（trait 默认值在 const 上下文调用）。
+/// 从 `META` 构建 `N` 槽的名字索引；`N` 必须是 [`index_slot_count`] 给出的值（const 断言）。
 #[doc(hidden)]
-pub const fn build_name_index(meta: &[Meta]) -> NameIndex {
-    let mask = (index_slot_count(meta.len()) - 1) as u32;
+pub const fn build_name_index<const N: usize>(meta: &[Meta]) -> NameIndex<N> {
+    assert!(
+        N == index_slot_count(meta.len()),
+        "NameIndex slot count must be index_slot_count(META.len())"
+    );
     let mut idx = NameIndex {
-        mask,
-        slots: [0; NAME_INDEX_SLOTS],
+        mask: (N - 1) as u32,
+        slots: [0; N],
     };
-    let m = mask as usize;
+    let m = N - 1;
     let mut i = 0;
     while i < meta.len() {
         let mut slot = (hash_name(meta[i].name.as_bytes()) as usize) & m;
         while idx.slots[slot] != 0 {
             slot = (slot + 1) & m;
         }
-        idx.slots[slot] = (i + 1) as u8;
+        idx.slots[slot] = (i + 1) as u16;
         i += 1;
     }
     idx
 }
 
-/// 由元数据汇总全部已声明 Feature 的位掩码。
+/// 在 `N` 槽的编译期哈希索引里按名查：一次哈希、平均约 1.2 次探测、一次字符串比较。
 #[doc(hidden)]
-pub const fn compute_all_masks(meta: &[Meta]) -> u64 {
-    let mut m = 0u64;
-    let mut i = 0;
-    while i < meta.len() {
-        m |= meta[i].mask;
-        i += 1;
-    }
-    m
-}
-
-/// 由元数据汇总锁定 Feature 的位掩码。
-#[doc(hidden)]
-pub const fn compute_locked_mask(meta: &[Meta]) -> u64 {
-    let mut m = 0u64;
-    let mut i = 0;
-    while i < meta.len() {
-        if meta[i].lock_to_default {
-            m |= meta[i].mask;
+#[inline]
+pub fn lookup<const N: usize>(
+    meta: &'static [Meta],
+    idx: &NameIndex<N>,
+    name: &str,
+) -> Option<&'static Meta> {
+    let bytes = name.as_bytes();
+    let mask = idx.mask as usize;
+    let mut slot = (hash_name(bytes) as usize) & mask;
+    loop {
+        let entry = idx.slots[slot];
+        if entry == 0 {
+            return None;
         }
-        i += 1;
+        let found = &meta[entry as usize - 1];
+        if found.name.as_bytes() == bytes {
+            return Some(found);
+        }
+        slot = (slot + 1) & mask;
     }
-    m
 }
 
-// ==================== Builder ====================
+// ==================== Mask ====================
 
-/// 可变的 Feature Gate 构造器：从 set 的默认值出发，叠加若干次解析。
+/// 属于某个 set 的位掩码，供 [`FeatureGate::any_enabled`] / [`FeatureGate::all_enabled`] 使用。
 ///
-/// 入口是 enum 上的 `Set::builder()`；多次 [`try_parse`](Self::try_parse) 层层叠加，
-/// 后一层覆盖前一层，同一层内最后一对生效。
-pub struct FeatureGateBuilder<S: FeatureSet> {
-    bits: u64,
+/// 只能由该 set 自己的 Feature 组合而成（[`Mask::of`]、[`Mask::NONE`]、`|`），
+/// 所以批量查询不可能读到 set 之外的位。
+#[repr(transparent)]
+pub struct Mask<S: FeatureSet> {
+    bits: S::Bits,
     _marker: PhantomData<fn() -> S>,
 }
 
-impl<S: FeatureSet> FeatureGateBuilder<S> {
-    /// 从 set 的默认值出发；[`FeatureGate::DEFAULT`] 的可变版本。
-    pub const fn new() -> Self {
-        Self {
-            bits: S::DEFAULT_BITS,
+impl<S: FeatureSet> Mask<S> {
+    /// 空掩码：对任何 gate，`any_enabled` 为 `false`，`all_enabled` 为 `true`。
+    pub const NONE: Self = Mask {
+        bits: S::Bits::ZERO,
+        _marker: PhantomData,
+    };
+
+    /// 单个 Feature 的掩码。
+    #[must_use]
+    #[inline]
+    pub fn of(feature: S) -> Self {
+        Mask {
+            bits: S::Bits::from_bit(feature.bit()),
             _marker: PhantomData,
         }
     }
 
-    /// 解析 `--feature-gates=Name1=true,Name2=false`（原地）。
+    /// 掩码的裸位（只含 set 内已声明的位）。
+    #[doc(hidden)]
+    #[inline(always)]
+    pub const fn bits(&self) -> S::Bits {
+        self.bits
+    }
+}
+
+impl<S: FeatureSet> Clone for Mask<S> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S: FeatureSet> Copy for Mask<S> {}
+
+impl<S: FeatureSet> std::ops::BitOr for Mask<S> {
+    type Output = Self;
+    #[inline(always)]
+    fn bitor(self, rhs: Self) -> Self {
+        Mask {
+            bits: self.bits.or(rhs.bits),
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<S: FeatureSet> std::ops::BitOrAssign for Mask<S> {
+    #[inline(always)]
+    fn bitor_assign(&mut self, rhs: Self) {
+        self.bits = self.bits.or(rhs.bits);
+    }
+}
+
+impl<S: FeatureSet> fmt::Debug for Mask<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Mask({:?})", self.bits)
+    }
+}
+
+// ==================== Frozen Gate ====================
+
+/// 冻结后的 Feature Gate：set 中每个 Feature 的生效值快照。
+///
+/// `Copy`（位集宽度随 set 的 Feature 数自适应：≤ 64 个为一个 `u64`），无条件 `Send + Sync`。
+/// 入口有两个：从字符串解析（[`FromStr`](core::str::FromStr)，等价于 [`DEFAULT`](Self::DEFAULT) 加一层
+/// [`with_overrides`](Self::with_overrides)），或在已有 gate 上再叠一层
+/// `gate.with_overrides(raw)?`——后一层覆盖前一层，同一层内最后一对生效。
+///
+/// # 不变量
+///
+/// 存储位里每个锁定位都等于它的默认值。只有两个构造点，各自保证这一点：
+/// [`with_overrides`](Self::with_overrides) 拒绝覆盖锁定项，[`from_bits`](Self::from_bits)
+/// 把锁定位归一化。因此**所有查询都是对存储位的纯位测试**，彼此必然一致，
+/// 单次查询没有任何额外开销。
+#[repr(transparent)]
+pub struct FeatureGate<S: FeatureSet> {
+    bits: S::Bits,
+    _marker: PhantomData<fn() -> S>,
+}
+
+impl<S: FeatureSet> Clone for FeatureGate<S> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S: FeatureSet> Copy for FeatureGate<S> {}
+
+impl<S: FeatureSet> FeatureGate<S> {
+    /// 编译期默认 gate：每个 Feature 取阶段决定的默认值。
+    pub const DEFAULT: Self = FeatureGate {
+        bits: S::DEFAULT_BITS,
+        _marker: PhantomData,
+    };
+
+    /// 用裸位集构造，并把锁定位归一化为各自的默认值——这是不变量的第二个构造点。
+    #[doc(hidden)]
+    #[inline]
+    pub fn from_bits(bits: S::Bits) -> Self {
+        FeatureGate {
+            bits: bits.overlay(S::LOCKED_MASK, S::LOCKED_ON_BITS),
+            _marker: PhantomData,
+        }
+    }
+
+    /// 位集。因为不变量已成立，它同时就是生效值；`from_bits(bits())` 幂等。
+    #[doc(hidden)]
+    #[inline(always)]
+    pub const fn bits(&self) -> S::Bits {
+        self.bits
+    }
+
+    /// 解析 `--feature-gates=Name1=true,Name2=false` 并叠加到本 gate 上（原地不变，返回新 gate）。
     ///
-    /// - **零堆分配**：只用两个 `u64` 寄存器累积
-    /// - **原子**：任何校验失败时 `self.bits` 完全不变
+    /// - **零堆分配**：只用两个位集寄存器累积
+    /// - **原子**：任何校验失败时返回 [`Error`]，本 gate 不变
     /// - **last-write-wins**：同名 Feature 多次出现，最后一次生效
+    /// - 空输入（`""`、`",,,"`、纯空白）是 no-op
+    ///
+    /// 语法：`Name=true|false`，逗号分隔，`Name` 两端与值两端的空白会被裁剪。
     ///
     /// # Errors
     ///
-    /// 格式非法、未知 Feature 或覆盖锁定 Feature 时返回 [`Error`]，且 `self` 保持不变。
-    pub fn try_parse(&mut self, raw: &str) -> Result<(), Error> {
-        let mut touched: u64 = 0;
-        let mut set_bits: u64 = 0;
+    /// 格式非法、未知 Feature 或覆盖锁定 Feature 时返回 [`Error`]。
+    ///
+    /// ```
+    /// use feature_gates::{FeatureGate, FeatureSet};
+    ///
+    /// #[derive(Clone, Copy, FeatureSet)]
+    /// pub enum AppFeatures {
+    ///     #[stage(Alpha)]
+    ///     CompactHashCheck,
+    ///     #[stage(Beta)]
+    ///     LeaseCheckpoint,
+    /// }
+    ///
+    /// // 多层来源：后一层覆盖前一层
+    /// let config_file = "CompactHashCheck=true";
+    /// let cli = "LeaseCheckpoint=false,CompactHashCheck=false";
+    /// let gate = FeatureGate::<AppFeatures>::DEFAULT
+    ///     .with_overrides(config_file)?
+    ///     .with_overrides(cli)?;
+    ///
+    /// assert!(!gate.is_enabled(AppFeatures::CompactHashCheck)); // 命令行覆盖了配置文件
+    /// assert!(!gate.is_enabled(AppFeatures::LeaseCheckpoint));
+    /// # Ok::<(), feature_gates::Error>(())
+    /// ```
+    pub fn with_overrides(self, raw: &str) -> Result<Self, Error> {
+        let mut touched = S::Bits::ZERO;
+        let mut set_bits = S::Bits::ZERO;
 
         // 热路径每对只做：按 ',' 切分、按 '=' 切分、两端 trim、哈希查表、位运算。
         // 错误文本（裁剪后的原始对）只在冷路径计算。
@@ -511,245 +713,69 @@ impl<S: FeatureSet> FeatureGateBuilder<S> {
                 return Err(cold_locked(meta.name, meta.default, value));
             }
 
-            touched |= meta.mask;
+            let bit = Bit {
+                word: meta.word,
+                mask: meta.mask,
+            };
+            touched.set(bit);
             if value {
-                set_bits |= meta.mask;
+                set_bits.set(bit);
             } else {
-                set_bits &= !meta.mask;
+                set_bits.clear(bit);
             }
         }
 
-        self.bits = (self.bits & !touched) | set_bits;
-        Ok(())
-    }
-
-    /// 冻结为 [`FeatureGate`]（`Copy`，与 `u64` 同布局）。
-    ///
-    /// `Option<&str>` 来源（如 clap 的 `Option<String>`）在调用点展开即可：
-    /// `if let Some(raw) = raw { builder.try_parse(raw)?; }`。
-    #[must_use = "the builder is only useful after `build`"]
-    #[inline]
-    pub fn build(self) -> FeatureGate<S> {
-        FeatureGate {
-            bits: self.bits,
+        Ok(FeatureGate {
+            bits: self.bits.overlay(touched, set_bits),
             _marker: PhantomData,
-        }
-    }
-}
-
-impl<S: FeatureSet> Default for FeatureGateBuilder<S> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<S: FeatureSet> fmt::Debug for FeatureGateBuilder<S> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FeatureGateBuilder")
-            .field("bits", &self.bits)
-            .finish()
-    }
-}
-
-// ==================== Frozen Gate ====================
-
-/// 属于某个 set 的位掩码，供 [`FeatureGate::any_enabled`] / [`FeatureGate::all_enabled`] 使用。
-///
-/// 只能由该 set 自己的 Feature 组合而成（[`Mask::of`]、[`Mask::NONE`]、[`Mask::ALL`]、`|`），
-/// 所以批量查询不可能读到 set 之外的位。`#[repr(transparent)]` 的 `u64`，与手写位运算同成本。
-#[repr(transparent)]
-pub struct Mask<S: FeatureSet> {
-    bits: u64,
-    _marker: PhantomData<fn() -> S>,
-}
-
-impl<S: FeatureSet> Mask<S> {
-    /// 空掩码：对任何 gate，`any_enabled` 为 `false`，`all_enabled` 为 `true`。
-    pub const NONE: Self = Mask {
-        bits: 0,
-        _marker: PhantomData,
-    };
-
-    /// set 中全部 Feature 的掩码。
-    pub const ALL: Self = Mask {
-        bits: compute_all_masks(S::META),
-        _marker: PhantomData,
-    };
-
-    /// 单个 Feature 的掩码。
-    #[must_use]
-    #[inline]
-    pub fn of(feature: S) -> Self {
-        Mask {
-            bits: feature.mask(),
-            _marker: PhantomData,
-        }
-    }
-
-    /// 掩码的裸位（只含 set 内已声明的位）。
-    #[inline(always)]
-    pub const fn bits(&self) -> u64 {
-        self.bits
-    }
-}
-
-impl<S: FeatureSet> Clone for Mask<S> {
-    #[inline(always)]
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<S: FeatureSet> Copy for Mask<S> {}
-
-impl<S: FeatureSet> std::ops::BitOr for Mask<S> {
-    type Output = Self;
-    #[inline(always)]
-    fn bitor(self, rhs: Self) -> Self {
-        Mask {
-            bits: self.bits | rhs.bits,
-            _marker: PhantomData,
-        }
-    }
-}
-
-impl<S: FeatureSet> std::ops::BitOrAssign for Mask<S> {
-    #[inline(always)]
-    fn bitor_assign(&mut self, rhs: Self) {
-        self.bits |= rhs.bits;
-    }
-}
-
-impl<S: FeatureSet> fmt::Debug for Mask<S> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Mask({:#b})", self.bits)
-    }
-}
-
-/// 冻结后的 Feature Gate。
-///
-/// `#[repr(transparent)]` — 与 `u64` 完全同布局。`PhantomData<fn() -> S>`
-/// 保证 auto traits（`Send`/`Sync`/`Unpin`）无条件满足，`Clone`/`Copy`
-/// 手动实现后无需 `S: Copy`。
-///
-/// # 不变量
-///
-/// 存储位里每个锁定位都等于它的默认值。只有两个构造点，各自保证这一点：
-/// [`FeatureGateBuilder::try_parse`] 拒绝覆盖锁定项，[`FeatureGate::from_bits`]
-/// 把锁定位归一化。因此**所有查询都是对存储位的纯位测试**，彼此必然一致，
-/// 单次查询没有任何额外开销。
-#[repr(transparent)]
-pub struct FeatureGate<S: FeatureSet> {
-    bits: u64,
-    _marker: PhantomData<fn() -> S>,
-}
-
-impl<S: FeatureSet> Clone for FeatureGate<S> {
-    #[inline(always)]
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<S: FeatureSet> Copy for FeatureGate<S> {}
-
-impl<S: FeatureSet> FeatureGate<S> {
-    /// 编译期默认 gate。
-    pub const DEFAULT: Self = FeatureGate {
-        bits: S::DEFAULT_BITS,
-        _marker: PhantomData,
-    };
-
-    /// 从字符串解析并构建；也是 clap `value_parser` 的直接入口——clap 接受任何
-    /// `fn(&str) -> Result<T, E>`（`E: Into<Box<dyn Error>>`），校验在参数解析阶段完成，
-    /// 失败时用 [`Error`] 的 `Display` 报错。
-    ///
-    /// ```
-    /// use clap::Parser;
-    /// use feature_gates::{FeatureGate, FeatureSet};
-    ///
-    /// #[derive(Clone, Copy, FeatureSet)]
-    /// pub enum AppFeatures {
-    ///     #[stage(Alpha)]
-    ///     CompactHashCheck,
-    ///     #[stage(Beta)]
-    ///     LeaseCheckpoint,
-    /// }
-    ///
-    /// #[derive(Parser, Debug)]
-    /// struct Args {
-    ///     #[arg(long, value_parser = FeatureGate::<AppFeatures>::parse)]
-    ///     feature_gates: Option<FeatureGate<AppFeatures>>,
-    /// }
-    ///
-    /// let args = Args::parse_from(["app", "--feature-gates=CompactHashCheck=true"]);
-    /// let gate = args.feature_gates.unwrap_or_default();
-    /// assert!(gate.is_enabled(AppFeatures::CompactHashCheck));
-    /// assert!(gate.is_enabled(AppFeatures::LeaseCheckpoint)); // 默认开启，未被覆盖
-    ///
-    /// // 未知 Feature：clap 用 `Error::Display` 报错并列出已知项
-    /// let err = Args::try_parse_from(["app", "--feature-gates=Nope=true"]).unwrap_err();
-    /// assert!(err.to_string().contains("unknown feature: Nope"));
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// 同 [`FeatureGateBuilder::try_parse`]。
-    pub fn parse(raw: &str) -> Result<Self, Error> {
-        let mut builder = FeatureGateBuilder::<S>::new();
-        builder.try_parse(raw)?;
-        Ok(builder.build())
-    }
-
-    /// 用裸 bitset 构造，并把锁定位归一化为各自的默认值——这是不变量的第二个构造点。
-    ///
-    /// 超出 set 已声明范围的位原样保留（[`FeatureGate::bits`] 会返回它们），
-    /// 但 [`Mask`] 只能由已声明的 Feature 组成，所以没有任何查询会读到它们。
-    #[inline(always)]
-    pub const fn from_bits(bits: u64) -> Self {
-        FeatureGate {
-            bits: (bits & !S::LOCKED_MASK) | S::LOCKED_ON_BITS,
-            _marker: PhantomData,
-        }
-    }
-
-    /// 位集。因为不变量已成立，它同时就是生效值；`from_bits(bits())` 幂等。
-    #[inline(always)]
-    pub const fn bits(&self) -> u64 {
-        self.bits
+        })
     }
 
     /// 单 Feature 查询：编译为一次位测试。传入常量变体（`Set::X`）时掩码在编译期折叠成立即数。
     #[inline(always)]
     #[must_use]
     pub fn is_enabled(&self, feature: S) -> bool {
-        (self.bits & feature.mask()) != 0
+        self.bits.get(feature.bit())
     }
 
     /// 按名字查询（编译期哈希索引）；未知名字返回 `None`。
     pub fn is_enabled_named(&self, name: &str) -> Option<bool> {
-        S::lookup(name).map(|m| (self.bits & m.mask) != 0)
+        S::lookup(name).map(|m| {
+            self.bits.get(Bit {
+                word: m.word,
+                mask: m.mask,
+            })
+        })
     }
 
     /// `mask` 中任一位为 1 即为 `true`，编译为一次位测试。
     #[inline(always)]
     #[must_use]
-    pub const fn any_enabled(&self, mask: Mask<S>) -> bool {
-        (self.bits & mask.bits) != 0
+    pub fn any_enabled(&self, mask: Mask<S>) -> bool {
+        self.bits.intersects(mask.bits)
     }
 
     /// `mask` 中所有位均为 1 才为 `true`，编译为一次位测试。
     #[inline(always)]
     #[must_use]
-    pub const fn all_enabled(&self, mask: Mask<S>) -> bool {
-        (self.bits & mask.bits) == mask.bits
+    pub fn all_enabled(&self, mask: Mask<S>) -> bool {
+        self.bits.contains(mask.bits)
     }
 
     /// 遍历全部 Feature 与当前生效值（锁定项恒为默认值），顺序即声明顺序。
     pub fn known_features(&self) -> impl Iterator<Item = (S, bool)> + '_ {
-        S::ALL
-            .iter()
-            .map(move |f| (*f, (self.bits & f.mask()) != 0))
+        S::ALL.iter().map(move |f| (*f, self.is_enabled(*f)))
+    }
+}
+
+impl<S: FeatureSet> std::str::FromStr for FeatureGate<S> {
+    type Err = Error;
+
+    /// 从默认值出发解析一层：等价于 [`FeatureGate::DEFAULT`] 加一层
+    /// [`with_overrides`](FeatureGate::with_overrides)。也是 clap 的直接入口——
+    /// `#[arg(long)] feature_gates: Option<FeatureGate<S>>` 不需要 `value_parser`。
+    fn from_str(raw: &str) -> Result<Self, Error> {
+        Self::DEFAULT.with_overrides(raw)
     }
 }
 
@@ -770,11 +796,11 @@ impl<S: FeatureSet> fmt::Debug for FeatureGate<S> {
             }
             first = false;
             f.write_str(meta.name)?;
-            f.write_str(if self.bits & meta.mask != 0 {
-                ": true"
-            } else {
-                ": false"
-            })?;
+            let on = self.bits.get(Bit {
+                word: meta.word,
+                mask: meta.mask,
+            });
+            f.write_str(if on { ": true" } else { ": false" })?;
         }
         f.write_str(" }")
     }
@@ -834,7 +860,7 @@ mod tests {
 
     #[test]
     fn index_slot_count_adapts_to_feature_count() {
-        // 探测窗口随数量自适应，夹在 [8, 256]。
+        // 探测窗口随数量自适应，夹在 [8, NAME_INDEX_SLOTS]。
         for (n, slots) in [
             (0, 8),
             (1, 8),
@@ -843,6 +869,10 @@ mod tests {
             (16, 64),
             (33, 256),
             (64, 256),
+            (65, 512),
+            (128, 512),
+            (256, 1024),
+            (1000, 1024),
         ] {
             assert_eq!(index_slot_count(n), slots, "n = {n}");
         }
@@ -852,7 +882,7 @@ mod tests {
     fn hash_spreads_suffix_only_names() {
         // 64 个只差尾部的名字，首页冲突总量必须有界。
         // 均匀哈希的期望值：256 · (1 − (255/256)^64) ≈ 56.6；留 4 的余量。
-        let mask = index_slot_count(64) - 1;
+        let mask = 255;
         let mut homes: Vec<usize> = (0..64)
             .map(|i| (hash_name(format!("F{i:02}").as_bytes()) as usize) & mask)
             .collect();
@@ -863,5 +893,49 @@ mod tests {
             "64 个名字只落到 {} 个首页槽",
             homes.len()
         );
+    }
+
+    #[test]
+    fn wide_bits_match_u64_semantics() {
+        // 对落在第一个字里的位，[u64; 2] 与 u64 的每个操作结果一致。
+        let bit = Bit {
+            word: 0,
+            mask: 1 << 3,
+        };
+        let mut narrow = 0u64;
+        let mut wide = [0u64; 2];
+        narrow.set(bit);
+        wide.set(bit);
+        assert!(narrow.get(bit) && wide.get(bit));
+        narrow.clear(bit);
+        wide.clear(bit);
+        assert!(!narrow.get(bit) && !wide.get(bit));
+        // overlay = (self & !touched) | set：touched 位取 set 的值，其余保留 self
+        assert_eq!((1u64 << 2).overlay(1 << 3, 1 << 3), (1 << 2) | (1 << 3));
+        assert_eq!((1u64 << 2).overlay(1 << 3, 0), 1 << 2);
+        assert_eq!(
+            [1u64 << 2, 5].overlay([1 << 3, 0], [1 << 3, 0]),
+            [(1 << 2) | (1 << 3), 5]
+        );
+        assert_eq!(
+            [0u64, 0].overlay([1 << 3, 1 << 7], [1 << 3, 1 << 7]),
+            [1 << 3, 1 << 7]
+        );
+        assert_eq!(
+            [0u64, 0].overlay([1 << 3, 1 << 7], [0, 1 << 7]),
+            [0, 1 << 7]
+        );
+        assert!(narrow.intersects(0) == wide.intersects([0; 2]));
+        assert!(narrow.contains(0) == wide.contains([0; 2]));
+        // 第二个字的位与第一个字互不影响。
+        let far = Bit {
+            word: 1,
+            mask: 1 << 7,
+        };
+        wide.set(far);
+        assert!(wide.get(far));
+        assert!(!wide.get(Bit { word: 1, mask: 1 }));
+        assert_eq!(<[u64; 2] as Bits>::from_bit(far), [0, 1 << 7]);
+        assert_eq!(wide.or([1, 0]), [1, 1 << 7]);
     }
 }

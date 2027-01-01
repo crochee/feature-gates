@@ -19,5 +19,5 @@ syn = { version = "2.0", default-features = false, features = [
     "clone-impls",
     "proc-macro",
 ] }
-clap = { version = "4.6.10", features = ["derive"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
 criterion = "0.8.2"
