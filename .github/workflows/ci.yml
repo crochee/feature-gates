@@ -125,7 +125,8 @@ jobs:
       # 只对比已发布的最新 tag；当前 HEAD 就是最新 tag 时没有可比对象，跳过。
       - run: |
           tag=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
-          if [ -z "$tag" ] || [ "$(git rev-parse "$tag")" = "$(git rev-parse HEAD)" ]; then
+          # annotated tag：rev-parse 给的是 tag 对象，要剥到 commit 再比。
+          if [ -z "$tag" ] || [ "$(git rev-parse "$tag^{commit}")" = "$(git rev-parse HEAD)" ]; then
             echo "semver: nothing to compare against (tag=$tag), skipping"
             exit 0
           fi
