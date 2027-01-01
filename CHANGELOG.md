@@ -4,7 +4,7 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循
 [SemVer](https://semver.org/lang/zh-CN/)。
 
-## [0.1.0] — 未发布
+## [0.1.0] — 2027-01-01
 
 首个版本。
 
