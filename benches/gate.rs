@@ -35,6 +35,15 @@ feature_set! {
     F60 => (Alpha, false), F61 => (Beta, true), F62 => (GA, false), F63 => (Deprecated, false),
 }
 
+feature_set! {
+    pub struct Small;
+
+    Alpha => (Alpha, false),
+    Beta => (Beta, true),
+    GA => (GA, true),
+    Dep => (Deprecated, false, lock = true),
+}
+
 /// 前 `n` 个 Feature 拼成的 `--feature-gates` 输入。
 fn raw_pairs(n: usize) -> String {
     let mut s = String::new();
@@ -100,6 +109,18 @@ fn bench_query(c: &mut Criterion) {
     });
     c.bench_function("format/debug", |b| {
         b.iter(|| black_box(format!("{:?}", gate)));
+    });
+
+    // 少量 Feature 的 set：按名查询走线性扫描（`LINEAR_SCAN_MAX` 之下）
+    let small = Small::builder().build();
+    c.bench_function("query/is_enabled_named_small/first", |b| {
+        b.iter(|| black_box(small.is_enabled_named(black_box("Alpha"))));
+    });
+    c.bench_function("query/is_enabled_named_small/last", |b| {
+        b.iter(|| black_box(small.is_enabled_named(black_box("Dep"))));
+    });
+    c.bench_function("query/is_enabled_named_small/unknown", |b| {
+        b.iter(|| black_box(small.is_enabled_named(black_box("Nope"))));
     });
 }
 

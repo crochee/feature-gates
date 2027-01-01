@@ -95,6 +95,35 @@ pub trait FeatureSet: __sealed::Sealed + 'static {
     const LOCKED_MASK: u64 = compute_locked_mask(Self::META);
     /// 锁定且默认开启的位；[`FeatureGate::from_bits`] 归一化时无条件生效。
     const LOCKED_ON_BITS: u64 = compute_locked_on_bits(Self::META);
+    /// 名字索引，从 `META` 派生（见 [`NameIndex`]）。
+    #[doc(hidden)]
+    const NAME_INDEX: NameIndex = build_name_index(Self::META);
+
+    /// 按名查 [`Meta`]。Feature 不超过 [`LINEAR_SCAN_MAX`] 时线性扫描（比哈希快），
+    /// 否则走编译期哈希索引：一次哈希、平均约 1.2 次探测、一次字符串比较。
+    /// 分支条件是 set 的常量，monomorphization 后只保留一条路径。
+    #[doc(hidden)]
+    #[inline]
+    fn lookup(name: &str) -> Option<&'static Meta> {
+        if Self::META.len() <= LINEAR_SCAN_MAX {
+            return Self::META.iter().find(|m| m.name == name);
+        }
+        let bytes = name.as_bytes();
+        let idx = &Self::NAME_INDEX;
+        let mask = idx.mask as usize;
+        let mut slot = (hash_name(bytes) as usize) & mask;
+        loop {
+            let entry = idx.slots[slot];
+            if entry == 0 {
+                return None;
+            }
+            let meta = &Self::META[entry as usize - 1];
+            if meta.name.as_bytes() == bytes {
+                return Some(meta);
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
 }
 
 /// 单个 Feature 的静态元数据。
@@ -279,6 +308,92 @@ pub const fn compute_locked_on_bits(meta: &[Meta]) -> u64 {
     b
 }
 
+/// 名字 → [`Meta`] 的编译期哈希索引（开放寻址，线性探测）。
+///
+/// 构建完全发生在 const 求值期：每个 set 在二进制里只是一个 256 字节以内的静态表，
+/// 运行时没有任何构建成本，也不分配。槽内存 `META` 下标 + 1，0 表示空槽。
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct NameIndex {
+    /// 探测窗口掩码：槽数（2 的幂）− 1，按 Feature 数量在编译期选定。
+    mask: u32,
+    slots: [u8; NAME_INDEX_SLOTS],
+}
+
+/// 索引表最大槽数（2 的幂）。
+#[doc(hidden)]
+pub const NAME_INDEX_SLOTS: usize = 256;
+
+/// Feature 数不超过它时按名查询走线性扫描：几次内联比较比一次哈希加两次依赖加载更快。
+/// 实测分界在 4 左右（见 `benches/gate.rs` 的 `small` 组）。
+#[doc(hidden)]
+pub const LINEAR_SCAN_MAX: usize = 4;
+
+/// 探测窗口按 Feature 数量自适应：`next_pow2(4·n)`，夹在 `[8, 256]`。
+///
+/// Feature 通常很少（0–64 个）：少量时整张表落在一个缓存行内，探测约 1 次；
+/// 64 个时装载因子 0.25，平均约 1.2 次探测。
+#[doc(hidden)]
+pub const fn index_slot_count(n: usize) -> usize {
+    let mut count = 8;
+    while count < 4 * n && count < NAME_INDEX_SLOTS {
+        count *= 2;
+    }
+    count
+}
+
+/// 名字哈希：每 8 字节一次乘法，再做 splitmix64 风格的终混。
+///
+/// 与逐字节 FNV 相比，乘法次数减少 8 倍；终混保证低位也依赖全部输入位，
+/// 所以 `F00`…`F63` 这类只差尾部的名字也能均匀散开。
+#[doc(hidden)]
+pub const fn hash_name(bytes: &[u8]) -> u64 {
+    const M: u64 = 0x100000001b3;
+    let mut h: u64 = 0xcbf29ce484222325 ^ (bytes.len() as u64);
+    let mut i = 0;
+    while i + 8 <= bytes.len() {
+        let mut k: u64 = 0;
+        let mut j = 0;
+        while j < 8 {
+            k |= (bytes[i + j] as u64) << (8 * j);
+            j += 1;
+        }
+        h = (h ^ k).wrapping_mul(M);
+        i += 8;
+    }
+    let mut k: u64 = 0;
+    while i < bytes.len() {
+        k |= (bytes[i] as u64) << (8 * (i & 7));
+        i += 1;
+    }
+    h = (h ^ k).wrapping_mul(M);
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51afd7ed558ccd);
+    h ^= h >> 33;
+    h
+}
+
+/// 从 `META` 构建名字索引（trait 默认值在 const 上下文调用）。
+#[doc(hidden)]
+pub const fn build_name_index(meta: &[Meta]) -> NameIndex {
+    let mask = (index_slot_count(meta.len()) - 1) as u32;
+    let mut idx = NameIndex {
+        mask,
+        slots: [0; NAME_INDEX_SLOTS],
+    };
+    let m = mask as usize;
+    let mut i = 0;
+    while i < meta.len() {
+        let mut slot = (hash_name(meta[i].name.as_bytes()) as usize) & m;
+        while idx.slots[slot] != 0 {
+            slot = (slot + 1) & m;
+        }
+        idx.slots[slot] = (i + 1) as u8;
+        i += 1;
+    }
+    idx
+}
+
 /// 由元数据汇总全部已声明 Feature 的位掩码。
 #[doc(hidden)]
 pub const fn compute_all_masks(meta: &[Meta]) -> u64 {
@@ -336,24 +451,28 @@ impl<S: FeatureSet> FeatureGateBuilder<S> {
         let mut touched: u64 = 0;
         let mut set_bits: u64 = 0;
 
-        for pair in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            let (name_str, val_str) = match pair.split_once('=') {
-                Some(x) => x,
-                None => return Err(cold_invalid_format(pair, "缺少 '='")),
+        // 热路径每对只做：按 ',' 切分、按 '=' 切分、两端 trim、哈希查表、位运算。
+        // 错误文本（裁剪后的原始对）只在冷路径计算。
+        for pair in raw.split(',') {
+            let Some((name_str, val_str)) = pair.split_once('=') else {
+                if pair.trim().is_empty() {
+                    continue;
+                }
+                return Err(cold_invalid_format(pair.trim(), "缺少 '='"));
             };
             let name_str = name_str.trim();
             if name_str.is_empty() {
-                return Err(cold_invalid_format(pair, "缺少 feature 名"));
+                return Err(cold_invalid_format(pair.trim(), "缺少 feature 名"));
             }
             let value = match val_str.trim() {
                 "true" => true,
                 "false" => false,
-                _ => return Err(cold_invalid_format(pair, "值必须是 true 或 false")),
+                _ => return Err(cold_invalid_format(pair.trim(), "值必须是 true 或 false")),
             };
-            let meta = S::META
-                .iter()
-                .find(|m| m.name == name_str)
-                .ok_or_else(|| cold_unknown_feature(name_str, S::META))?;
+            let meta = match S::lookup(name_str) {
+                Some(m) => m,
+                None => return Err(cold_unknown_feature(name_str, S::META)),
+            };
             if meta.lock_to_default && value != meta.default {
                 return Err(cold_locked(meta.name, meta.default, value));
             }
@@ -592,12 +711,9 @@ impl<S: FeatureSet> FeatureGate<S> {
         (self.bits & F::MASK) != 0
     }
 
-    /// 按名字查询（线性扫描 [`FeatureSet::META`]）；未知名字返回 `None`。
+    /// 按名字查询（编译期哈希索引）；未知名字返回 `None`。
     pub fn is_enabled_named(&self, name: &str) -> Option<bool> {
-        S::META
-            .iter()
-            .find(|m| m.name == name)
-            .map(|m| (self.bits & m.mask) != 0)
+        S::lookup(name).map(|m| (self.bits & m.mask) != 0)
     }
 
     /// `mask` 中任一位为 1 即为 `true`，编译为一次位测试。
@@ -1265,14 +1381,19 @@ mod tests {
 
     #[test]
     fn batch_query_api() {
-        let gate = TestFeatures::builder()
-            .parse("A=true,B=false")
-            .unwrap()
-            .build();
-        let ab = Mask::<TestFeatures>::of::<A>() | Mask::of::<B>();
+        let mut b = TestFeatures::builder();
+        b.try_parse("A=true,B=false").unwrap();
+        let gate = b.build();
+        type M = Mask<TestFeatures>;
+        let ab = M::of::<A>() | M::of::<B>();
         assert!(gate.any_enabled(ab));
         assert!(!gate.all_enabled(ab));
-        assert!(gate.all_enabled(Mask::<TestFeatures>::of::<A>()));
+        assert!(gate.all_enabled(M::of::<A>()));
+        assert!(!gate.any_enabled(M::NONE));
+        assert!(gate.all_enabled(M::NONE));
+        assert_eq!(M::of::<A>().bits(), A::MASK);
+        let union = TestFeatures::META.iter().fold(0u64, |acc, m| acc | m.mask);
+        assert_eq!(M::ALL.bits(), union);
     }
 
     #[test]
@@ -1352,6 +1473,75 @@ mod tests {
             std::hint::black_box(C_FORCED_OFF),
             "锁定位在 const 构造时也被归一化"
         );
+    }
+
+    #[test]
+    fn name_index_resolves_every_feature() {
+        for m in TestFeatures::META {
+            let hit = TestFeatures::lookup(m.name).unwrap_or_else(|| panic!("{}", m.name));
+            assert!(std::ptr::eq(hit, m), "{}", m.name);
+        }
+        for unknown in ["", "a", "A ", "TxnModeWriteWithSharedBufferX", "Nope"] {
+            assert!(TestFeatures::lookup(unknown).is_none(), "{unknown:?}");
+        }
+        // 哈希质量：64 个只差尾部的名字，首页冲突总量必须有界。
+        let mask = index_slot_count(64) - 1;
+        let mut homes: Vec<usize> = (0..64)
+            .map(|i| (hash_name(format!("F{i:02}").as_bytes()) as usize) & mask)
+            .collect();
+        homes.sort_unstable();
+        homes.dedup();
+        let distinct = homes.len();
+        // 均匀哈希的期望值：256 · (1 − (255/256)^64) ≈ 56.6；留 4 的余量。
+        assert!(distinct >= 52, "64 个名字只落到 {distinct} 个首页槽");
+        // 探测窗口随数量自适应，夹在 [8, 256]。
+        assert_eq!(index_slot_count(0), 8);
+        assert_eq!(index_slot_count(1), 8);
+        assert_eq!(index_slot_count(2), 8);
+        assert_eq!(index_slot_count(3), 16);
+        assert_eq!(index_slot_count(16), 64);
+        assert_eq!(index_slot_count(33), 256);
+        assert_eq!(index_slot_count(64), 256);
+    }
+
+    feature_set! {
+        pub struct Tiny;
+        Only => (Beta, true, lock = true),
+    }
+
+    feature_set! {
+        pub struct Empty;
+    }
+
+    #[test]
+    fn edge_one_feature() {
+        assert_eq!(Tiny::META.len(), 1);
+        let gate = Tiny::builder().build();
+        assert!(gate.only());
+        let mut b = Tiny::builder();
+        b.try_parse("Only=true").unwrap();
+        assert!(b.try_parse("Only=false").is_err());
+        assert_eq!(Tiny::lookup("Only").unwrap().name, "Only");
+        assert!(Tiny::lookup("Nope").is_none());
+        assert_eq!(Mask::<Tiny>::ALL.bits(), Only::MASK);
+        assert_eq!(index_slot_count(Tiny::META.len()), 8);
+    }
+
+    #[test]
+    fn edge_zero_features() {
+        assert!(Empty::META.is_empty());
+        assert_eq!(<Empty as FeatureSet>::DEFAULT_BITS, 0);
+        let gate: FeatureGate<Empty> = FeatureGate::DEFAULT;
+        assert_eq!(gate.bits(), 0);
+        assert_eq!(gate.known_features().count(), 0);
+        assert_eq!(gate.is_enabled_named("Only"), None);
+        assert!(!gate.any_enabled(Mask::ALL));
+        assert!(gate.all_enabled(Mask::ALL));
+        assert!(gate.all_enabled(Mask::NONE));
+        let mut b = Empty::builder();
+        b.try_parse("A=true").unwrap_err();
+        b.try_parse("").unwrap();
+        assert_eq!(format!("{gate:?}"), "FeatureGate {  }");
     }
 
     #[test]
