@@ -444,6 +444,9 @@ pub const fn index_slot_count(n: usize) -> usize {
 ///
 /// 与逐字节 FNV 相比，乘法次数减少 8 倍；终混保证低位也依赖全部输入位，
 /// 所以 `F00`…`F63` 这类只差尾部的名字也能均匀散开。
+///
+/// 这是 const 求值期（构建索引）用的定义；运行时查询用 [`hash_name_rt`]，两者必须逐位相同
+/// （`hash_runtime_matches_const` 以确定性随机输入门禁）。
 #[doc(hidden)]
 pub const fn hash_name(bytes: &[u8]) -> u64 {
     const M: u64 = 0x100000001b3;
@@ -464,7 +467,31 @@ pub const fn hash_name(bytes: &[u8]) -> u64 {
         k |= (bytes[i] as u64) << (8 * (i & 7));
         i += 1;
     }
-    h = (h ^ k).wrapping_mul(M);
+    mix((h ^ k).wrapping_mul(M))
+}
+
+/// [`hash_name`] 的运行时版本：同样的算术，写成 `chunks_exact` + `from_le_bytes`，
+/// 让 LLVM 发出真正的 8 字节加载——const 版本逐字节拼字，编译出来是 5 次 `movzbl` + `shl` + `or`，
+/// 而且 112 条指令无法内联。短名字快约 2 倍。
+#[doc(hidden)]
+#[inline]
+pub fn hash_name_rt(bytes: &[u8]) -> u64 {
+    const M: u64 = 0x100000001b3;
+    let mut h: u64 = 0xcbf29ce484222325 ^ (bytes.len() as u64);
+    let (words, tail) = bytes.as_chunks::<8>();
+    for c in words {
+        h = (h ^ u64::from_le_bytes(*c)).wrapping_mul(M);
+    }
+    let mut k: u64 = 0;
+    for (i, &b) in tail.iter().enumerate() {
+        k |= (b as u64) << (8 * i);
+    }
+    mix((h ^ k).wrapping_mul(M))
+}
+
+/// 终混（splitmix64 风格）。
+#[inline(always)]
+const fn mix(mut h: u64) -> u64 {
     h ^= h >> 33;
     h = h.wrapping_mul(0xff51afd7ed558ccd);
     h ^= h >> 33;
@@ -505,7 +532,7 @@ pub fn lookup<const N: usize>(
 ) -> Option<&'static Meta> {
     let bytes = name.as_bytes();
     let mask = idx.mask as usize;
-    let mut slot = (hash_name(bytes) as usize) & mask;
+    let mut slot = (hash_name_rt(bytes) as usize) & mask;
     loop {
         let entry = idx.slots[slot];
         if entry == 0 {
@@ -875,6 +902,42 @@ mod tests {
             (1000, 1024),
         ] {
             assert_eq!(index_slot_count(n), slots, "n = {n}");
+        }
+    }
+
+    #[test]
+    fn hash_runtime_matches_const() {
+        // 索引在 const 求值期用 `hash_name` 构建，运行时用 `hash_name_rt` 探测：
+        // 两者对任何输入都必须逐位相同，否则查表落错槽。
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut buf = [0u8; 80];
+        for len in 0..=80 {
+            for _ in 0..64 {
+                for b in &mut buf[..len] {
+                    *b = (next() & 0xff) as u8;
+                }
+                assert_eq!(
+                    hash_name(&buf[..len]),
+                    hash_name_rt(&buf[..len]),
+                    "len {len}"
+                );
+            }
+        }
+        for name in [
+            "",
+            "A",
+            "F00",
+            "F63",
+            "TxnModeWriteWithSharedBuffer",
+            "LeaseCheckpoint",
+        ] {
+            assert_eq!(hash_name(name.as_bytes()), hash_name_rt(name.as_bytes()));
         }
     }
 

@@ -56,6 +56,10 @@ Cargo workspace（`crates/` 布局）：`crates/feature-gates`（库）与 `crat
   自适应——固定 1024 槽让 64 个 Feature 的按名查询慢 12%）。`lookup` 是 derive 生成的 trait
   方法（关联常量的类型不能依赖 `Self`，所以索引是 enum 上的隐藏 inherent 常量 `__NAME_INDEX`）。
 - `Meta.word` 是 `u8`：`usize` 会让行从 32 字节涨到 40，64 对解析慢 4%。
+- 名字哈希有两份：`hash_name`（const，建索引用）与 `hash_name_rt`（运行时探测用），算术逐位相同，
+  `hash_runtime_matches_const` 门禁。const 版本逐字节拼 8 字节字，LLVM 不会把它变成 64 位加载
+  （112 条指令、不能内联）；运行时版本用 `as_chunks::<8>()`，编译成 `xorq 8(%rdi)` 式的真加载，
+  短名字快 2 倍、64 对解析快 10%。改哈希时两份一起改。
 - `FeatureGate<S>` 是 `#[repr(transparent)]` 的 `S::Bits`；`PhantomData<fn() -> S>` 让 auto traits
   与 `S` 无关，`Clone`/`Copy` 手写从而不要求 `S: Copy`。
 - 解析原语只有 `FeatureGate::with_overrides`（按值、原子）；`FromStr` 是 `DEFAULT` 加一层，
@@ -72,19 +76,19 @@ x86_64 Linux，单机参考值；除注明外为 64 个 Feature 的 set）：
 
 |用例|时间|
 |---|---|
-|`try_parse` 1 对|17.4 ns|
-|`try_parse` 8 对|141 ns|
-|`try_parse` 64 对|1.24 µs|
-|`try_parse` 70 对（`[u64; 2]`）|1.30 µs|
-|`try_parse` 未知 Feature（错误路径）|52 ns|
+|`try_parse` 1 对|15.9 ns|
+|`try_parse` 8 对|130 ns|
+|`try_parse` 64 对|1.12 µs|
+|`try_parse` 70 对（`[u64; 2]`）|1.34 µs|
+|`try_parse` 未知 Feature（错误路径）|51 ns|
 |`is_enabled(S::X)`，常量变体|0.48 ns|
-|`is_enabled(feature)`，运行时才知道的变体|0.86 ns|
+|`is_enabled(feature)`，运行时才知道的变体|0.88 ns|
 |`any_enabled` / `all_enabled`|0.73 ns|
 |`known_features`（64 个）|0.48 ns|
-|`is_enabled_named` 首 / 末（哈希索引）|4.8 / 4.9 ns|
+|`is_enabled_named` 首 / 末（哈希索引）|4.0 / 3.8 ns|
 |`is_enabled_named` 首 / 末 / 未知（4 个，线性扫描）|1.55 / 1.57 / 1.24 ns|
-|`Debug` 格式化|1.0 µs|
-|70 个 Feature（`[u64; 2]`）：`is_enabled` 常量 / 运行时 / `any_enabled` / `is_enabled_named`|0.48 / 1.23 / 1.01 ns / 5.2 ns|
+|`Debug` 格式化|1.09 µs|
+|70 个 Feature（`[u64; 2]`）：`is_enabled` 常量 / 运行时 / `any_enabled` / `is_enabled_named`|0.49 / 1.22 / 1.04 ns / 4.4 ns|
 
 解析成本与 Feature 数量成正比（每对一次哈希查表加位运算）；批量位运算查询与 Feature 数量无关。
 改动解析、按名查表、`is_enabled` 或 `Debug` 之后重跑基准，与上表对比。

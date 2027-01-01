@@ -244,19 +244,19 @@ assert!(!gate.is_enabled(AppFeatures::LeaseCheckpoint));
 
 | 用例 | 时间 |
 |---|---|
-| `try_parse` 1 对 | 17 ns |
-| `try_parse` 8 对 | 141 ns |
-| `try_parse` 64 对 | 1.24 µs |
-| `try_parse` 未知 Feature（错误路径） | 52 ns |
+| `try_parse` 1 对 | 15.9 ns |
+| `try_parse` 8 对 | 130 ns |
+| `try_parse` 64 对 | 1.12 µs |
+| `try_parse` 未知 Feature（错误路径） | 51 ns |
 | `is_enabled(Set::X)`，常量变体 | 0.48 ns |
-| `is_enabled(feature)`，运行时才知道的变体 | 0.86 ns |
+| `is_enabled(feature)`，运行时才知道的变体 | 0.88 ns |
 | `any_enabled` / `all_enabled` | 0.73 ns |
 | `known_features`（64 个 Feature） | 0.48 ns |
 | `is_enabled_named`（≤ 4 个 Feature，线性扫描） | 1.55 ns |
-| `is_enabled_named`（64 个 Feature，哈希索引，与位置无关） | 4.8 ns |
-| `Debug` 格式化（64 个 Feature） | 1.0 µs |
+| `is_enabled_named`（64 个 Feature，哈希索引，与位置无关） | 3.9 ns |
+| `Debug` 格式化（64 个 Feature） | 1.09 µs |
 | 70 个 Feature（`[u64; 2]`）：`is_enabled` 常量 / 运行时 / `any_enabled` | 0.48 / 1.23 / 1.01 ns |
-| 70 个 Feature：`try_parse` 70 对 / `is_enabled_named` | 1.30 µs / 5.2 ns |
+| 70 个 Feature：`try_parse` 70 对 / `is_enabled_named` | 1.34 µs / 4.4 ns |
 
 成功解析与全部查询路径零堆分配（`tests/zero_alloc.rs` 以计数分配器门禁）。
 
