@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use feature_gates::{Feature, feature_set};
+use feature_gates::{Mask, feature_set};
 
 feature_set! {
     pub struct Big;
@@ -77,7 +77,7 @@ fn bench_query(c: &mut Criterion) {
         .parse(&raw_pairs(64))
         .expect("valid input")
         .build();
-    let mask = F00::MASK | F01::MASK | F62::MASK;
+    let mask = Mask::<Big>::of::<F00>() | Mask::of::<F01>() | Mask::of::<F62>();
 
     c.bench_function("query/is_enabled", |b| {
         b.iter(|| black_box(gate.is_enabled::<F00>()));

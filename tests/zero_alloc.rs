@@ -7,7 +7,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use feature_gates::{Feature, feature_set};
+use feature_gates::{Mask, feature_set};
 
 struct Counting;
 
@@ -75,7 +75,7 @@ fn parse_and_query_hot_paths_do_not_allocate() {
             acc += gate.a() as usize;
             acc += gate.is_enabled_named("H").unwrap_or(false) as usize;
             acc += gate.known_features().count();
-            acc += gate.any_enabled(B::MASK) as usize;
+            acc += gate.any_enabled(Mask::<Bench>::of::<B>()) as usize;
         }
         std::hint::black_box(acc);
         (err_allocs, ALLOCS.load(Ordering::Relaxed) - before)

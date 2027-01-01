@@ -76,6 +76,11 @@ pub trait Feature: __sealed::Sealed {
     const LOCK_TO_DEFAULT: bool;
 }
 
+/// 把一个 [`Feature`] 绑定到它所属的 set：只有 `feature_set!` 在 `S` 里声明的 Feature
+/// 才实现 `FeatureOf<S>`。[`FeatureGate::is_enabled`] 以它为界，于是拿另一个 set 的
+/// Feature 来查询是编译错误，而不是静默读到本 gate 从未定义的位。
+pub trait FeatureOf<S: FeatureSet>: Feature {}
+
 /// Feature set trait。由 [`feature_set!`] 宏自动实现；已密封。
 ///
 /// 实现者只需提供 [`FeatureSet::META`]；其余位掩码都从它派生。
@@ -279,6 +284,18 @@ pub const fn compute_locked_on_bits(meta: &[Meta]) -> u64 {
     b
 }
 
+/// 由元数据汇总全部已声明 Feature 的位掩码。
+#[doc(hidden)]
+pub const fn compute_all_masks(meta: &[Meta]) -> u64 {
+    let mut m = 0u64;
+    let mut i = 0;
+    while i < meta.len() {
+        m |= meta[i].mask;
+        i += 1;
+    }
+    m
+}
+
 /// 由元数据汇总未锁定 Feature 的位掩码。
 #[doc(hidden)]
 pub const fn compute_unlocked_mask(meta: &[Meta]) -> u64 {
@@ -431,11 +448,91 @@ impl<S: FeatureSet> fmt::Debug for FeatureGateBuilder<S> {
 
 // ==================== Frozen Gate ====================
 
+/// 属于某个 set 的位掩码，供 [`FeatureGate::any_enabled`] / [`FeatureGate::all_enabled`] 使用。
+///
+/// 只能由该 set 自己的 Feature 组合而成（[`Mask::of`]、[`Mask::NONE`]、[`Mask::ALL`]、`|`），
+/// 所以批量查询不可能读到 set 之外的位。`#[repr(transparent)]` 的 `u64`，与手写
+/// `A::MASK | B::MASK` 同成本。
+#[repr(transparent)]
+pub struct Mask<S: FeatureSet> {
+    bits: u64,
+    _marker: PhantomData<fn() -> S>,
+}
+
+impl<S: FeatureSet> Mask<S> {
+    /// 空掩码：对任何 gate，`any_enabled` 为 `false`，`all_enabled` 为 `true`。
+    pub const NONE: Self = Mask {
+        bits: 0,
+        _marker: PhantomData,
+    };
+
+    /// set 中全部 Feature 的掩码。
+    pub const ALL: Self = Mask {
+        bits: compute_all_masks(S::META),
+        _marker: PhantomData,
+    };
+
+    /// 单个 Feature 的掩码。
+    #[must_use]
+    pub const fn of<F: FeatureOf<S>>() -> Self {
+        Mask {
+            bits: F::MASK,
+            _marker: PhantomData,
+        }
+    }
+
+    /// 掩码的裸位（只含 set 内已声明的位）。
+    #[inline(always)]
+    pub const fn bits(&self) -> u64 {
+        self.bits
+    }
+}
+
+impl<S: FeatureSet> Clone for Mask<S> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S: FeatureSet> Copy for Mask<S> {}
+
+impl<S: FeatureSet> std::ops::BitOr for Mask<S> {
+    type Output = Self;
+    #[inline(always)]
+    fn bitor(self, rhs: Self) -> Self {
+        Mask {
+            bits: self.bits | rhs.bits,
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<S: FeatureSet> std::ops::BitOrAssign for Mask<S> {
+    #[inline(always)]
+    fn bitor_assign(&mut self, rhs: Self) {
+        self.bits |= rhs.bits;
+    }
+}
+
+impl<S: FeatureSet> fmt::Debug for Mask<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Mask({:#b})", self.bits)
+    }
+}
+
 /// 冻结后的 Feature Gate。
 ///
 /// `#[repr(transparent)]` — 与 `u64` 完全同布局。`PhantomData<fn() -> S>`
 /// 保证 auto traits（`Send`/`Sync`/`Unpin`）无条件满足，`Clone`/`Copy`
 /// 手动实现后无需 `S: Copy`。
+///
+/// # 不变量
+///
+/// 存储位里每个锁定位都等于它的默认值。只有两个构造点，各自保证这一点：
+/// [`FeatureGateBuilder::try_parse`] 拒绝覆盖锁定项，[`FeatureGate::from_bits`]
+/// 把锁定位归一化。因此**所有查询都是对存储位的纯位测试**，彼此必然一致，
+/// 单次查询没有任何额外开销。
 #[repr(transparent)]
 pub struct FeatureGate<S: FeatureSet> {
     bits: u64,
@@ -494,7 +591,7 @@ impl<S: FeatureSet> FeatureGate<S> {
     /// 编译期分派的单 Feature 查询：锁定项恒为 [`Feature::DEFAULT`]，其余取位测试。
     #[inline(always)]
     #[must_use]
-    pub const fn is_enabled<F: Feature>(&self) -> bool {
+    pub const fn is_enabled<F: FeatureOf<S>>(&self) -> bool {
         if F::LOCK_TO_DEFAULT {
             F::DEFAULT
         } else {
@@ -511,18 +608,18 @@ impl<S: FeatureSet> FeatureGate<S> {
             .map(|m| (effective & m.mask) != 0)
     }
 
-    /// `mask` 中任一位为 1 即为 `true`。不做锁定归一化，请用未锁定 Feature 的掩码。
+    /// `mask` 中任一位为 1 即为 `true`，编译为一次位测试。
     #[inline(always)]
     #[must_use]
-    pub const fn any_enabled(&self, mask: u64) -> bool {
-        (self.bits & mask) != 0
+    pub const fn any_enabled(&self, mask: Mask<S>) -> bool {
+        (self.bits & mask.bits) != 0
     }
 
-    /// `mask` 中所有位均为 1 才为 `true`。不做锁定归一化，请用未锁定 Feature 的掩码。
+    /// `mask` 中所有位均为 1 才为 `true`，编译为一次位测试。
     #[inline(always)]
     #[must_use]
-    pub const fn all_enabled(&self, mask: u64) -> bool {
-        (self.bits & mask) == mask
+    pub const fn all_enabled(&self, mask: Mask<S>) -> bool {
+        (self.bits & mask.bits) == mask.bits
     }
 
     /// 遍历全部 Feature 的元数据与当前生效值（锁定项恒为默认值）。
@@ -812,6 +909,8 @@ macro_rules! feature_set {
                 $(#[$meta])*
                 #[derive(Debug, Clone, Copy, Default)]
                 pub struct $name;
+
+                impl $crate::FeatureOf<$set_name> for $name {}
 
                 // 每个事实只写一次：全部按名从 `META` 派生，不可能与表格漂移。
                 impl $crate::Feature for $name {
@@ -1179,10 +1278,10 @@ mod tests {
             .parse("A=true,B=false")
             .unwrap()
             .build();
-        let ab = A::MASK | B::MASK;
+        let ab = Mask::<TestFeatures>::of::<A>() | Mask::of::<B>();
         assert!(gate.any_enabled(ab));
         assert!(!gate.all_enabled(ab));
-        assert!(gate.all_enabled(A::MASK));
+        assert!(gate.all_enabled(Mask::<TestFeatures>::of::<A>()));
     }
 
     #[test]

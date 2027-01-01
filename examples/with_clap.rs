@@ -1,5 +1,5 @@
 use clap::Parser;
-use feature_gates::{Feature, FeatureGate, feature_gates_parser, feature_set};
+use feature_gates::{Feature, FeatureGate, Mask, feature_gates_parser, feature_set};
 
 feature_set! {
     pub struct AppFeatures;
@@ -67,8 +67,8 @@ fn main() {
         println!("→ 启用租约检查点");
     }
 
-    // 批量组合查询
-    let mask = CompactHashCheck::MASK | LeaseCheckpoint::MASK;
+    // 批量组合查询：掩码只能由本 set 的 Feature 组成
+    let mask = Mask::<AppFeatures>::of::<CompactHashCheck>() | Mask::of::<LeaseCheckpoint>();
     if gate.any_enabled(mask) {
         println!("→ 至少一个分析特性开启");
     }
